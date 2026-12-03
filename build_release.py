@@ -3,6 +3,7 @@ import sys
 import stat
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -183,19 +184,50 @@ if "QTCORE_IMPORT_SUCCESS" not in test_res.stdout:
 if not os.environ.get("GITHUB_ACTIONS") and not os.environ.get("SKIP_LAUNCH_TEST"):
     exe_path = base_dir / "dist" / "SideMemo" / "SideMemo.exe"
     print(f"Launching {exe_path} to verify startup...")
-    test_env = os.environ.copy()
-    test_env["QT_QPA_PLATFORM"] = "offscreen"
-    proc = subprocess.Popen([str(exe_path)], env=test_env)
-    time.sleep(2)
-    poll_val = proc.poll()
-    if poll_val is not None and poll_val != 0:
-        print(f"ERROR: SideMemo.exe exited immediately with code {poll_val}")
+    # Never launch the smoke-test build against the developer's real notes,
+    # credentials, or single-instance socket.
+    def launch_once(attempt):
+        """Start the build against throwaway data; True once it has written its data file."""
+        with tempfile.TemporaryDirectory(prefix="sidememo-launch-test-") as isolated_profile:
+            isolated_root = Path(isolated_profile)
+            test_env = os.environ.copy()
+            test_env["QT_QPA_PLATFORM"] = "offscreen"
+            test_env["APPDATA"] = str(isolated_root / "Roaming")
+            test_env["LOCALAPPDATA"] = str(isolated_root / "Local")
+            test_env["USERPROFILE"] = str(isolated_root / "User")
+            test_env["SIDEMEMO_SINGLE_INSTANCE_NAME"] = f"SideMemoBuildTest-{os.getpid()}-{attempt}"
+            # Qt ignores APPDATA on Windows, so point the app at the temp folder explicitly.
+            isolated_data = isolated_root / "Data"
+            test_env["SIDEMEMO_DATA_DIR"] = str(isolated_data)
+            proc = subprocess.Popen([str(exe_path)], env=test_env)
+            try:
+                started = time.time(); deadline = started + 60
+                while time.time() < deadline and proc.poll() is None and not (isolated_data / "sidememo.json").is_file():
+                    time.sleep(0.5)
+                poll_val = proc.poll()
+                if poll_val not in (None, 0):
+                    print(f"ERROR: SideMemo.exe exited with code {poll_val}")
+                    sys.exit(1)
+                if (isolated_data / "sidememo.json").is_file():
+                    print(f"SideMemo.exe started in isolated data after {time.time() - started:.1f}s (attempt {attempt}). Terminating test process...")
+                    return True
+                print(f"Attempt {attempt}: no isolated data after {time.time() - started:.0f}s (exit={poll_val}).")
+                return False
+            finally:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    # A freshly written build sometimes exits cleanly on its very first start, so retry a little.
+    for attempt in range(1, 4):
+        if launch_once(attempt):
+            break
+        time.sleep(3)
+    else:
+        print("ERROR: launch test never wrote to the isolated data folder; refusing to trust it.")
         sys.exit(1)
-    print(f"SideMemo.exe is running properly (PID: {proc.pid}). Terminating test process...")
-    try:
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
-    except Exception:
-        proc.kill()
 else:
     print("Running in GitHub Actions CI: skipping GUI launch test.")
 

@@ -24,6 +24,8 @@
     ver: $("ver"), account: $("account"), rail: $("rail"), editor: $("editor"),
     title: $("title"), attach: $("attach"), status: $("status"),
     syncBtn: $("sync-btn"), themeBtn: $("theme-btn"),
+    backupExportBtn: $("backup-export-btn"), backupImportBtn: $("backup-import-btn"),
+    backupFile: $("backup-file"),
     loginBtn: $("login-btn"), logoutBtn: $("logout-btn"),
     addBtn: $("add-btn"), delBtn: $("del-btn"),
     dlg: $("login-dialog"), email: $("email"), password: $("password"),
@@ -370,6 +372,83 @@
       .catch(function (err) { setStatus("동기화 실패: " + describe(err), true); });
   }
 
+  function downloadBackup() {
+    if (!user) { setStatus("백업하려면 먼저 로그인해 주세요.", true); return; }
+    flushEdits();
+    var payload = {
+      format: "sidememo-web-backup",
+      version: 1,
+      created_at: new Date().toISOString(),
+      notes: notes.map(function (note) {
+        var copy = JSON.parse(JSON.stringify(note));
+        delete copy.synced_at;
+        return copy;
+      })
+    };
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = "SideMemo-web-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    setStatus("메모 " + notes.length + "개를 이 기기에 백업했습니다.");
+  }
+
+  function restoreBackupFile(file) {
+    if (!user) { setStatus("백업을 복원하려면 먼저 로그인해 주세요.", true); return; }
+    if (!file || file.size > 25 * 1024 * 1024) {
+      setStatus("백업 파일이 없거나 25MB 제한을 초과했습니다.", true);
+      return;
+    }
+    file.text().then(function (text) {
+      var backup = JSON.parse(text);
+      if (!backup || backup.format !== "sidememo-web-backup" || backup.version !== 1 ||
+          !Array.isArray(backup.notes) || backup.notes.length > 500) {
+        throw new Error("SideMemo 웹 백업 형식이 아닙니다.");
+      }
+      var seen = Object.create(null);
+      var incoming = backup.notes.map(function (source, index) {
+        if (!source || typeof source !== "object" || Array.isArray(source)) throw new Error("백업 메모 형식이 올바르지 않습니다.");
+        var id = typeof source.id === "string" && source.id.length <= 128 ? source.id : "";
+        if (!id || seen[id]) throw new Error("백업에 비어 있거나 중복된 메모 ID가 있습니다.");
+        seen[id] = true;
+        var note = {
+          id: id,
+          title: typeof source.title === "string" ? source.title : "NOTE",
+          html: clean(typeof source.html === "string" ? source.html : ""),
+          font: typeof source.font === "string" ? source.font : "맑은 고딕",
+          font_size: Number.isInteger(source.font_size) ? source.font_size : 16,
+          theme: typeof source.theme === "string" ? source.theme : "노랑",
+          tab_slot: (index + 1) + "번 칸"
+        };
+        if (Array.isArray(source.custom_color)) note.custom_color = source.custom_color.slice();
+        if (typeof source.attachment_data === "string") note.attachment_data = source.attachment_data;
+        var row = { note_id: id, position: index, payload: note, deleted: false, updated_at: "backup" };
+        if (!validRemoteRow(row)) throw new Error("백업에 지원하지 않거나 잘못된 메모 항목이 있습니다.");
+        note.synced_at = null;
+        return note;
+      });
+      if (!window.confirm("백업의 메모 " + incoming.length + "개를 복원합니다. 기존 메모는 삭제하지 않으며, 같은 ID의 메모는 백업 내용으로 덮어씁니다. 계속할까요?")) return;
+      flushEdits();
+      incoming.forEach(function (note) {
+        var existing = findNote(note.id);
+        if (existing) notes[notes.indexOf(existing)] = note;
+        else notes.push(note);
+        delete tombstones[note.id];
+      });
+      notes.forEach(function (note, index) { note.tab_slot = (index + 1) + "번 칸"; });
+      if (active < 0 || active >= notes.length) active = 0;
+      render();
+      schedulePush();
+      setStatus("백업 메모 " + incoming.length + "개를 복원했습니다. 클라우드에 저장하는 중입니다.");
+    }).catch(function (err) {
+      setStatus("백업 복원 실패: " + (err.message || "파일을 읽을 수 없습니다."), true);
+    }).then(function () { ui.backupFile.value = ""; });
+  }
+
   /* ------------------------------------------------------------------ 실시간 */
   function subscribe() {
     if (channel) { db.removeChannel(channel); channel = null; }
@@ -394,6 +473,8 @@
     ui.account.textContent = signed ? (user.email || "로그인됨") : "로그인되지 않음";
     ui.loginBtn.classList.toggle("hidden", signed);
     ui.logoutBtn.classList.toggle("hidden", !signed);
+    ui.backupExportBtn.disabled = !signed;
+    ui.backupImportBtn.disabled = !signed;
     renderEditor();
   }
 
@@ -541,6 +622,9 @@
     ui.checkBtn.addEventListener("click", insertChecklist);
     ui.fontSize.addEventListener("change", function () { setFontSize(ui.fontSize.value); });
     ui.syncBtn.addEventListener("click", function () { syncNow(); });
+    ui.backupExportBtn.addEventListener("click", downloadBackup);
+    ui.backupImportBtn.addEventListener("click", function () { ui.backupFile.click(); });
+    ui.backupFile.addEventListener("change", function () { restoreBackupFile(ui.backupFile.files && ui.backupFile.files[0]); });
     ui.loginBtn.addEventListener("click", function () { ui.loginErr.classList.add("hidden"); ui.dlg.showModal(); });
     ui.logoutBtn.addEventListener("click", signOut);
     ui.signinBtn.addEventListener("click", function () { signIn(false); });
@@ -561,7 +645,7 @@
 
   function connectDb() {
     db = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
-    ui.ver.textContent = "웹 " + (CFG.version || "1.0.6");
+    ui.ver.textContent = CFG.version ? "웹 " + CFG.version : "웹";
     db.auth.getSession().then(function (res) {
       var session = res.data ? res.data.session : null;
       user = session ? session.user : null;

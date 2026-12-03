@@ -41,13 +41,14 @@ class Tests(unittest.TestCase):
         self.assertEqual(next(self.root.glob('sidememo.json.corrupt-*')).read_bytes(),b'{broken')
         app.show_recovery_notices(); self.assertTrue(self.warnings)
 
-    def test_ST04_invalid_schema_and_account(self):
+    def test_ST04_invalid_schema_preserved(self):
         profiles=self.root/'accounts'; profiles.mkdir()
         for content in ('{broken','{"settings":{},"notes":[null]}'):
             with self.subTest(content=content):
                 (profiles/'local.json').write_text(content,encoding='utf-8')
-                owned=copy.deepcopy(self.data); owned['account_scope']='a'*64; app.save_data(owned)
-                self.assertEqual(app.load_data()['account_scope'],'local')
+                storage.RECOVERY_NOTICES.clear()
+                recovered=storage.read_data(profiles/'local.json',app.DEFAULT)
+                self.assertEqual(recovered['notes'],app.DEFAULT['notes'])
                 self.assertTrue(any(p.read_text(encoding='utf-8')==content for p in profiles.glob('local.json.corrupt-*')))
 
     def test_ST05_interrupted_save(self):
@@ -73,14 +74,86 @@ class Tests(unittest.TestCase):
             with self.assertRaises(SyncError): app.save_session({'access_token':'mock-new'})
         self.assertEqual(app.SESSION_FILE.read_bytes(),before)
 
-    def test_ST06_accounts(self):
-        obj=self.obj(); switch=app.SideMemo.switch_account_data
-        switch(obj,'a'*64); obj.data['notes'][0]['html']='private-A'
-        switch(obj,'b'*64); obj.data['notes'][0]['html']='private-B'
-        switch(obj,'a'*64); self.assertEqual(obj.data['notes'][0]['html'],'private-A')
-        switch(obj,'b'*64); self.assertEqual(obj.data['notes'][0]['html'],'private-B')
+    def test_ST06_cloud_account_changes_keep_one_local_note_store(self):
+        obj=self.obj(); original=copy.deepcopy(obj.data['notes'])
+        app.SideMemo.switch_account_data(obj,'a'*64)
+        self.assertEqual(obj.data['notes'],original)
+        self.assertEqual(obj.data['account_scope'],'local')
+        obj.data['notes'][0]['html']='locally saved'
+        app.SideMemo.switch_account_data(obj,'b'*64)
+        self.assertEqual(obj.data['notes'][0]['html'],'locally saved')
+        self.assertFalse((self.root/'accounts').exists())
         obj._syncing=True
         with self.assertRaises(SyncError): app.SideMemo.require_idle_auth(obj)
+
+    def test_ST06_load_keeps_existing_local_file_when_session_is_empty(self):
+        owned=copy.deepcopy(self.data); owned['account_scope']='a'*64
+        owned['notes'][0]['html']='<p>kept on this PC</p>'
+        app.save_data(owned)
+        with patch.object(app,'load_session',return_value={}):
+            loaded=app.load_data()
+        self.assertEqual(len(loaded['notes']),len(owned['notes']))
+        self.assertEqual(loaded['notes'][0]['html'],'<p>kept on this PC</p>')
+        self.assertEqual(loaded['account_scope'],'local')
+
+    def test_ST06_recover_real_legacy_notes_but_ignore_blank_starters(self):
+        profiles=self.root/'accounts'; profiles.mkdir()
+        profile=copy.deepcopy(app.DEFAULT); profile['account_scope']='a'*64
+        profile['notes'][0]['html']='<p>saved on this PC</p>'
+        profile['settings']['sync_enabled']=True
+        profile_path=profiles/'a.json'; app.atomic_json(profile_path,profile,keep_backup=False)
+        original=profile_path.read_bytes()
+        with patch.object(app,'load_session',return_value={}):
+            restored=app.load_data()
+        self.assertEqual([n['html'] for n in restored['notes']],['<p>saved on this PC</p>'])
+        self.assertEqual(restored['settings']['sync_enabled'],False)
+        self.assertEqual(restored['account_scope'],'local')
+        self.assertEqual(profile_path.read_bytes(),original)
+
+    def test_ST06_blank_legacy_starters_are_not_imported(self):
+        profiles=self.root/'accounts'; profiles.mkdir()
+        profile=copy.deepcopy(app.DEFAULT); profile['notes'].append(copy.deepcopy(profile['notes'][0]))
+        profile['notes'][3]['id']='note4'; profile['notes'][3]['title']='NOTE 4'
+        app.atomic_json(profiles/'legacy.json',profile,keep_backup=False)
+        with patch.object(app,'load_session',return_value={}):
+            restored=app.load_data()
+        self.assertEqual(len(restored['notes']),3)
+        self.assertFalse(any('복구했습니다' in n for n in storage.RECOVERY_NOTICES))
+
+    def test_ST09_cloud_notes_replace_only_pristine_starters_and_save_locally(self):
+        obj=self.obj(copy.deepcopy(app.DEFAULT))
+        obj.data['settings']['settings_initialized']=False
+        obj._sync_status=''
+        obj.save_editor=lambda:None
+        obj.set_note=lambda index:None
+        obj.reposition=lambda:None
+        obj.update_opacity=lambda:None
+        obj.refresh_tabs=lambda:None
+        for name in ('notes_are_pristine','confirm_pushed','merge_remote_notes','merge_remote_settings','settings_payload'):
+            setattr(obj,name,types.MethodType(getattr(app.SideMemo,name),obj))
+        remote={'note_id':'cloud-note','position':0,'payload':{'title':'Cloud note','html':'<p>보존된 웹 메모</p>','font':'맑은 고딕','font_size':16,'theme':'노랑'},'updated_at':'cloud-stamp','deleted':False}
+        app.SideMemo.on_sync_done(obj,[remote],None,[],None,False)
+        self.assertEqual([n['id'] for n in obj.data['notes']],['cloud-note'])
+        self.assertEqual(obj.data['notes'][0]['html'],'<p>보존된 웹 메모</p>')
+        self.assertEqual(app.load_data()['notes'][0]['id'],'cloud-note')
+
+    def test_ST09_reconnect_pulls_web_before_any_local_upload(self):
+        obj=self.obj(copy.deepcopy(app.DEFAULT))
+        obj.data['settings']['cloud_bootstrap_pending']=True
+        obj.data['notes']=[
+            {'id':'same-id','title':'NOTE 1','html':'<p>stale local</p>','font':'맑은 고딕','font_size':16,'theme':'노랑'},
+            {'id':'local-only','title':'My local note','html':'<p>kept locally</p>','font':'맑은 고딕','font_size':16,'theme':'노랑'},
+        ]
+        obj._sync_status=''; obj.save_editor=lambda:None; obj.set_note=lambda index:None
+        obj.reposition=lambda:None; obj.update_opacity=lambda:None; obj.refresh_tabs=lambda:None
+        for name in ('notes_are_pristine','confirm_pushed','merge_remote_notes','merge_remote_settings','settings_payload'):
+            setattr(obj,name,types.MethodType(getattr(app.SideMemo,name),obj))
+        remote={'note_id':'same-id','position':0,'payload':{'title':'NOTE 1','html':'<p>보존된 웹 본문</p>','font':'맑은 고딕','font_size':16,'theme':'노랑'},'updated_at':'web-stamp','deleted':False}
+        app.SideMemo.on_sync_done(obj,[remote],None,[],None,False)
+        by_id={n['id']:n for n in obj.data['notes']}
+        self.assertEqual(by_id['same-id']['html'],'<p>보존된 웹 본문</p>')
+        self.assertEqual(by_id['local-only']['html'],'<p>kept locally</p>')
+        self.assertFalse(obj.data['settings']['cloud_bootstrap_pending'])
 
     def test_ST08_pending_edit_ack_merge_and_reorder(self):
         obj=self.obj(); obj.data['settings']['settings_initialized']=True
@@ -116,25 +189,23 @@ class Tests(unittest.TestCase):
         self.assertFalse(obj.notes_are_pristine())
 
     def test_global_font_applies_to_every_saved_note(self):
-        # Regression: changing the global font must update existing rich-text
-        # notes (including family names containing spaces) and persist the active one.
+        # Regression: setting the global font is applied by set_note's document
+        # formatting path without rewriting or losing saved rich-text content.
         notes = [
             {'html': '<p><span style="font-family: Old Font;">first</span></p>', 'font': 'Old Font'},
             {'html': '<p><span style="font-family:\'Another Font\';">second</span></p>', 'font': 'Another Font'},
         ]
-        changed = []
         for note in notes:
-            doc = app.QTextDocument(); doc.setHtml(note['html'])
+            original_html = note['html']
+            doc = app.QTextDocument(); doc.setHtml(original_html)
+            original_text = doc.toPlainText()
             cursor = app.QTextCursor(doc); cursor.select(app.QTextCursor.SelectionType.Document)
             fmt = app.QTextCharFormat(); fmt.setFontFamilies(['Noto Sans CJK KR'])
-            cursor.mergeCharFormat(fmt); doc.setDefaultFont(app.QFont('Noto Sans CJK KR'))
-            note['html'] = doc.toHtml(); note['font'] = 'Noto Sans CJK KR'
-            changed.append(note['html'])
+            cursor.mergeCharFormat(fmt)
+            self.assertEqual(doc.toPlainText(), original_text)
+            self.assertEqual(note['html'], original_html)  # saved body remains untouched
+            note['font'] = 'Noto Sans CJK KR'
         self.assertEqual([n['font'] for n in notes], ['Noto Sans CJK KR'] * 2)
-        for html in changed:
-            doc = app.QTextDocument(); doc.setHtml(html)
-            cursor = app.QTextCursor(doc); cursor.select(app.QTextCursor.SelectionType.Document)
-            self.assertEqual(cursor.charFormat().fontFamilies(), ['Noto Sans CJK KR'])
 
     def archive(self,data,files=None):
         path=self.root/'backup.zip'

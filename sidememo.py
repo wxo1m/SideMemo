@@ -35,9 +35,9 @@ if getattr(sys, "frozen", False):
                         pass
             os.environ["PATH"] = f"{_base};{_base / 'PySide6'};{_base / 'shiboken6'};" + os.environ.get("PATH", "")
 
-from PySide6.QtCore import QEvent, QPoint, QStandardPaths, Qt, QTimer, QThread, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, QStandardPaths, Qt, QTimer, QThread, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QKeySequence, QPixmap, QTextCharFormat, QTextCursor, QTextDocument, QTextListFormat
+from PySide6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QTextCharFormat, QTextCursor, QTextDocument, QTextListFormat
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFontComboBox,
     QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle, QSystemTrayIcon, QTextEdit, QToolButton, QVBoxLayout, QWidget)
@@ -53,14 +53,25 @@ DEFAULT_SYNC_URL = "https://ztabepbxljzsojsefhis.supabase.co"
 DEFAULT_SYNC_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inp0YWJlcGJ4bGp6c29qc2VmaGlzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI5MjU0NzEsImV4cCI6MjEwODUwMTQ3MX0.bHZXXfl8ROU6-dsprD1aLqteTx7ZEqKA_57o7Etap1M"
 BASE_DIR = Path(__file__).resolve().parent
 ICON_PATH = BASE_DIR / "app.ico"
-DATA_DIR = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
+# SIDEMEMO_DATA_DIR lets build/smoke tests run against throwaway data instead of real notes.
+DATA_DIR = Path(os.environ.get("SIDEMEMO_DATA_DIR") or QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
 DATA_FILE = DATA_DIR / "sidememo.json"
 ATTACH_DIR = DATA_DIR / "attachments"
+# Overridable so a test instance never hands off to (or replaces) the running app.
+SINGLE_INSTANCE_NAME = os.environ.get("SIDEMEMO_SINGLE_INSTANCE_NAME", "SideMemoSingleInstance")
 THEMES = {
     "노랑": ("#fff2b6", "#d9bd45"), "분홍": ("#fad6e6", "#d989ad"),
     "파랑": ("#dce9fb", "#91afd8"), "초록": ("#dcf3df", "#94c99f"),
     "보라": ("#eadcf8", "#ae8ad4"),
 }
+
+def plus_icon(color="#6b5a86"):
+    """A crisp, centred + drawn as lines (a text "+" sits low and blurry in the round button)."""
+    pm = QPixmap(28, 28); pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor(color)); pen.setWidthF(3); pen.setCapStyle(Qt.PenCapStyle.RoundCap); p.setPen(pen)
+    p.drawLine(14, 5, 14, 23); p.drawLine(5, 14, 23, 14); p.end()
+    return QIcon(pm)
 
 def get_note_colors(note: dict) -> tuple[str, str]:
     if not isinstance(note, dict):
@@ -145,6 +156,7 @@ QScrollArea { border:1px solid #dbdbe0; border-radius:8px; background:#fff; } QL
 #sideToolbar QToolButton { background:transparent; border:none; border-radius:4px; font-size:11px; font-weight:bold; color:#2b3345; min-width:19px; max-width:19px; min-height:22px; max-height:22px; }
 #sideToolbar QToolButton:hover { background:rgba(0,0,0,0.10); }
 #sideToolbar QToolButton:pressed { background:rgba(0,0,0,0.20); }
+#sideToolbar QToolButton:checked, #sideToolbar QToolButton:checked:hover { background:#b8e6f7; color:#1d4f73; }
 #sideToolbar QLabel#fontSizeLabel { background:#fff; border:1px solid #c8c8ce; border-radius:4px; padding:1px 3px; font-size:11px; font-weight:bold; color:#2b3345; min-width:28px; max-width:28px; min-height:20px; max-height:20px; qproperty-alignment: AlignCenter; }
 #sideToolbar QToolButton#decBtn, #sideToolbar QToolButton#incBtn { background:transparent; border:none; border-radius:4px; font-size:10px; font-weight:bold; color:#2b3345; min-width:16px; max-width:16px; min-height:22px; max-height:22px; }
 #sideToolbar QToolButton#decBtn:hover, #sideToolbar QToolButton#incBtn:hover { background:rgba(0,0,0,0.10); }
@@ -168,6 +180,7 @@ QLabel { color:#e8e8ec; } QCheckBox { color:#e8e8ec; } QDoubleSpinBox { backgrou
 #sideToolbar QToolButton { background:transparent; border:none; border-radius:4px; font-size:11px; font-weight:bold; color:#2b3345; min-width:19px; max-width:19px; min-height:22px; max-height:22px; }
 #sideToolbar QToolButton:hover { background:rgba(0,0,0,0.10); }
 #sideToolbar QToolButton:pressed { background:rgba(0,0,0,0.20); }
+#sideToolbar QToolButton:checked, #sideToolbar QToolButton:checked:hover { background:#b8e6f7; color:#1d4f73; }
 #sideToolbar QLabel#fontSizeLabel { background:#2a2a35; border:1px solid #44444f; border-radius:4px; padding:1px 3px; font-size:11px; font-weight:bold; color:#e8e8ec; min-width:28px; max-width:28px; min-height:20px; max-height:20px; qproperty-alignment: AlignCenter; }
 #sideToolbar QToolButton#decBtn, #sideToolbar QToolButton#incBtn { background:transparent; border:none; border-radius:4px; font-size:10px; font-weight:bold; color:#2b3345; min-width:16px; max-width:16px; min-height:22px; max-height:22px; }
 #sideToolbar QToolButton#decBtn:hover, #sideToolbar QToolButton#incBtn:hover { background:rgba(0,0,0,0.10); }
@@ -204,30 +217,55 @@ def data_path():
     DATA_DIR.mkdir(parents=True, exist_ok=True); ATTACH_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def _empty_starter_note(note):
+    if not isinstance(note, dict) or not re.fullmatch(r"NOTE\s+\d+", str(note.get("title", "")).strip(), re.I):
+        return False
+    document = QTextDocument()
+    document.setHtml(str(note.get("html") or ""))
+    return not document.toPlainText().strip() and not note.get("attachment") and not note.get("attachment_data")
+
+
+def _recover_archived_local_notes(data):
+    """Recover real notes left in old account-profile files, without deleting them."""
+    current = data.get("notes", [])
+    if len(current) != len(DEFAULT["notes"]) or not all(_empty_starter_note(n) for n in current):
+        return False
+    profiles = DATA_DIR / "accounts"
+    if not profiles.is_dir():
+        return False
+    recovered = {}
+    for profile_path in sorted(profiles.glob("*.json"), key=lambda p: p.stat().st_mtime):
+        try:
+            profile = read_data(profile_path, DEFAULT)
+        except (OSError, ValueError):
+            continue
+        for note in profile.get("notes", []):
+            if not _empty_starter_note(note):
+                recovered[note["id"]] = copy.deepcopy(note)
+    if not recovered:
+        return False
+    data["notes"] = list(recovered.values())
+    for index, note in enumerate(data["notes"]):
+        note["tab_slot"] = f"{index + 1}번 칸"
+    data["account_scope"] = "local"
+    # Do not upload recovered notes merely because they used to be in a cloud profile.
+    data["settings"]["sync_enabled"] = False
+    RECOVERY_NOTICES.append(
+        f"이전 프로필에 보관돼 있던 메모 {len(recovered)}개를 이 PC의 메모로 복구했습니다. "
+        "원본 프로필 파일도 안전을 위해 보존했습니다."
+    )
+    return True
+
+
 def load_data():
     data_path()
     data = read_data(DATA_FILE, DEFAULT)
-    import hashlib
-    session = load_session()
-    url = data.get("settings", {}).get("sync_url") or DEFAULT_SYNC_URL
-    scope = hashlib.sha256((url.strip().rstrip("/") + "|" + str(session.get("user_id", ""))).encode()).hexdigest() if session.get("access_token") and session.get("user_id") else "local"
-    owner = data.get("account_scope")
-    if owner != scope:
-        profiles = DATA_DIR / "accounts"
-        profiles.mkdir(parents=True, exist_ok=True)
-        # Old installations did not record an owner. Preserve, never auto-upload.
-        archive_name = owner if isinstance(owner, str) and re.fullmatch(r"local|[0-9a-f]{64}", owner) else "legacy-unassigned-" + uuid.uuid4().hex
-        atomic_json(profiles / (archive_name + ".json"), data)
-        target = profiles / (scope + ".json")
-        if target.exists():
-            data = read_data(target, DEFAULT)
-        else:
-            previous_settings = data.get("settings", {})
-            data = json.loads(json.dumps(DEFAULT))
-            for key in ("sync_url", "sync_key"):
-                data["settings"][key] = previous_settings.get(key) or DEFAULT["settings"][key]
-        data["account_scope"] = scope
-        data["settings"]["sync_enabled"] = scope != "local"
+    # Desktop notes always live in this PC's single data file. Authentication
+    # controls optional cloud sync only; it must never swap or hide local notes.
+    if data.get("account_scope") != "local":
+        data["account_scope"] = "local"
+        save_data(data)
+    if _recover_archived_local_notes(data):
         save_data(data)
     for note in data.get("notes", []):
         if note.get("theme") == "커스텀" and "custom_color" in note:
@@ -795,22 +833,9 @@ class SettingsDialog(QDialog):
             s.pop("settings_synced_at", None)
             for note in self.app.data["notes"]:
                 note["font"] = chosen_global_font
-                # A global font change applies to all text, including runs whose
-                # inline font-family contains spaces or uses a different quoting style.
-                if note.get("html"):
-                    doc = QTextDocument()
-                    doc.setHtml(note["html"])
-                    cursor = QTextCursor(doc)
-                    cursor.select(QTextCursor.SelectionType.Document)
-                    fmt = QTextCharFormat()
-                    fmt.setFontFamilies([chosen_global_font])
-                    cursor.mergeCharFormat(fmt)
-                    doc.setDefaultFont(QFont(chosen_global_font))
-                    note["html"] = doc.toHtml()
                 note.pop("synced_at", None)
             self.app.set_note(self.app.active)
-            # set_note() normalizes the active document too; persist that result
-            # immediately so the setting survives restart and sync.
+            # Persist font metadata without reserializing every note's rich HTML.
             self.app.save_editor()
             self.app.update_autostart(); self.app.reposition(); self.app.update_opacity(); self.app.setup_tray()
             self.app.start_sync_timer()
@@ -861,7 +886,7 @@ class SideMemo(QMainWindow):
         settings = QToolButton(); settings.setText("⚙"); settings.clicked.connect(self.open_settings)
         delete = QToolButton(); delete.setText("🗑"); delete.setToolTip("현재 메모 삭제"); delete.clicked.connect(self.delete_active_note)
         close = QToolButton(); close.setText("×"); close.clicked.connect(self.hide); header.addWidget(settings); header.addWidget(delete); header.addWidget(close); self.page_layout.addLayout(header)
-        self.editor = QTextEdit(); self.editor.setAcceptRichText(True); self.editor.setFrameShape(QFrame.Shape.NoFrame); self.editor.setMinimumHeight(40); self.editor.setStyleSheet("padding:4px 14px;background:transparent;color:#26314b;"); self.editor.textChanged.connect(self.queue_save); self.editor.installEventFilter(self); self.editor.viewport().installEventFilter(self); self.page_layout.addWidget(self.editor,1)
+        self.editor = QTextEdit(); self.editor.setAcceptRichText(True); self.editor.setFrameShape(QFrame.Shape.NoFrame); self.editor.setMinimumHeight(40); self.editor.setStyleSheet("padding:4px 14px;background:transparent;color:#26314b;"); self.editor.textChanged.connect(self.queue_save); self.editor.cursorPositionChanged.connect(self.update_format_buttons); self.editor.currentCharFormatChanged.connect(self.update_format_buttons); self.editor.installEventFilter(self); self.editor.viewport().installEventFilter(self); self.page_layout.addWidget(self.editor,1)
         self.toolbar = QWidget(); self.toolbar.setObjectName("sideToolbar"); self.toolbar.setFixedHeight(34); tl = QHBoxLayout(self.toolbar); tl.setContentsMargins(4,2,4,4); tl.setSpacing(2)
         self.ice = QPushButton("❄"); self.ice.setObjectName("peekBtn"); self.ice.setToolTip("고정"); self.ice.setAccessibleName("고정"); self.ice.setFixedSize(28,22); self.ice.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed); self.ice.clicked.connect(self.toggle_toolbar_lock); tl.addWidget(self.ice)
         # Font size controls: A- [size] A+
@@ -870,7 +895,7 @@ class SideMemo(QMainWindow):
         self.inc_btn = QToolButton(); self.inc_btn.setObjectName("incBtn"); self.inc_btn.setText("A+"); self.inc_btn.setFixedSize(16,22); self.inc_btn.clicked.connect(self.inc_font_size); tl.addWidget(self.inc_btn)
         self.tool_buttons = {}
         for label, action in [("B",self.bold),("I",self.italic),("U",self.underline),("S",self.strike),("≡",self.align_center),("•",self.bullet),("1.",self.numbered),("☑",self.check_item)]:
-            b=QToolButton(); b.setText(label); b.setFixedSize(19,22); b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed); b.clicked.connect(action); tl.addWidget(b); self.tool_buttons[label] = b
+            b=QToolButton(); b.setText(label); b.setFixedSize(19,22); b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed); b.setCheckable(True); b.clicked.connect(action); tl.addWidget(b); self.tool_buttons[label] = b
         tl.addStretch(1); self.page_layout.addWidget(self.toolbar)
         self.tab_view = QScrollArea(); self.tab_view.setFixedWidth(TAB_WIDTH); self.tab_view.setWidgetResizable(False); self.tab_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.tab_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.tab_view.setStyleSheet("QScrollArea { border:0; background:transparent; } QScrollBar { width:0; height:0; }")
         self.tabs = QWidget(); self.tabs.setFixedWidth(TAB_WIDTH); self.tabs.setStyleSheet("background:transparent;"); self.tabs_layout = QVBoxLayout(self.tabs); self.tabs_layout.setContentsMargins(0,6,0,6); self.tabs_layout.setSpacing(4); self.tab_view.setWidget(self.tabs)
@@ -882,7 +907,7 @@ class SideMemo(QMainWindow):
             item=self.tabs_layout.takeAt(0); w=item.widget(); w.deleteLater() if w else None
         for i,n in enumerate(self.data["notes"]):
             bg,edge=get_note_colors(n); b=QPushButton("\n".join(n["title"])); b.setFixedHeight(108); b.setStyleSheet(f"background:{bg};border:2px solid {edge};border-radius:14px;color:#26314b;font-weight:bold;font-size:12px;"); b.setProperty("tab_index", i); b.installEventFilter(self); self.tabs_layout.addWidget(b)
-        add=QPushButton("+"); add.setFixedSize(28,28); add.setStyleSheet("background:#ffffff;border:1px solid #d7d7df;border-radius:14px;font-size:17px;"); add.setProperty("is_add", True); add.installEventFilter(self); self.tabs_layout.addWidget(add, 0, Qt.AlignmentFlag.AlignHCenter); self.tabs_layout.addStretch()
+        add=QPushButton(); add.setIcon(plus_icon()); add.setIconSize(QSize(14,14)); add.setToolTip("새 메모"); add.setFixedSize(28,28); add.setStyleSheet("QPushButton{background:#ffffff;border:1px solid #d7d7df;border-radius:14px;padding:0;margin:0;min-width:26px;min-height:26px;} QPushButton:hover{background:#f2edfa;border-color:#9148be;}"); add.setProperty("is_add", True); add.installEventFilter(self); self.tabs_layout.addWidget(add, 0, Qt.AlignmentFlag.AlignHCenter); self.tabs_layout.addStretch()
         self.tabs.setFixedHeight(max(1, len(self.data["notes"]) * 112 + 48))
 
     def select_tab(self,index):
@@ -892,7 +917,11 @@ class SideMemo(QMainWindow):
     def set_note(self,index):
         self.active = index; n = self.data["notes"][index]; bg, _ = get_note_colors(n)
         self.page.setStyleSheet(f"background:{bg};")
-        self.toolbar.setStyleSheet(f"background:{bg};")
+        # The page's plain "background" cascades onto every child and outranks the window style,
+        # so the toolbar restates its button states here to keep hover/checked visible.
+        self.toolbar.setStyleSheet(f"#sideToolbar {{ background:{bg}; }} #sideToolbar QToolButton {{ background:transparent; }} "
+                                   "#sideToolbar QToolButton:hover { background:rgba(0,0,0,0.10); } #sideToolbar QToolButton:pressed { background:rgba(0,0,0,0.20); } "
+                                   "#sideToolbar QToolButton:checked, #sideToolbar QToolButton:checked:hover { background:#b8e6f7; color:#1d4f73; }")
         self.note_title.setText(n["title"])
         font_family = n.get("font", "맑은 고딕")
         font_size = n.get("font_size", 16)
@@ -921,6 +950,7 @@ class SideMemo(QMainWindow):
         self.refresh_tabs()
         if hasattr(self, "font_size_label"): self.font_size_label.setText(str(font_size))
         self.apply_current_note_font()
+        self.update_format_buttons()
 
     def save_editor(self):
         if self.data["notes"]:
@@ -934,11 +964,31 @@ class SideMemo(QMainWindow):
             save_data(self.data)
 
     def queue_save(self): self.save_timer.start(650) if hasattr(self,"save_timer") else None
-    def format(self, fn): fn(); self.editor.setFocus(); self.queue_save()
+    def format(self, fn): fn(); self.editor.setFocus(); self.queue_save(); self.update_format_buttons()
+
+    def update_format_buttons(self, *_):
+        """Highlight toolbar buttons whose formatting is active at the cursor."""
+        buttons = getattr(self, "tool_buttons", None)
+        if not buttons: return
+        cursor = self.editor.textCursor(); fmt = self.editor.currentCharFormat(); lst = cursor.currentList()
+        style = lst.format().style() if lst else None
+        state = {
+            "B": fmt.fontWeight() > QFont.Weight.Normal, "I": fmt.fontItalic(), "U": fmt.fontUnderline(), "S": fmt.fontStrikeOut(),
+            "≡": bool(self.editor.alignment() & Qt.AlignmentFlag.AlignHCenter),
+            "•": style == QTextListFormat.Style.ListDisc, "1.": style == QTextListFormat.Style.ListDecimal,
+            "☑": cursor.block().text().startswith(("☐", "☑")),
+        }
+        for label, on in state.items():
+            if label in buttons: buttons[label].setChecked(bool(on))
     def bold(self): self.format(lambda:self.editor.setFontWeight(QFont.Weight.Normal if self.editor.fontWeight()>QFont.Weight.Normal else QFont.Weight.Bold))
     def italic(self): self.format(lambda:self.editor.setFontItalic(not self.editor.fontItalic()))
     def underline(self): self.format(lambda:self.editor.setFontUnderline(not self.editor.fontUnderline()))
-    def strike(self): self.format(lambda:self.editor.setFontStrikeOut(not self.editor.fontStrikeOut()))
+    def strike(self):
+        def toggle():
+            fmt = QTextCharFormat()
+            fmt.setFontStrikeOut(not self.editor.currentCharFormat().fontStrikeOut())
+            self.editor.mergeCurrentCharFormat(fmt)
+        self.format(toggle)
 
     def apply_current_note_font(self):
         """Ensure current font size and family on cursor / new line."""
@@ -994,10 +1044,68 @@ class SideMemo(QMainWindow):
         new = SIZES[min(len(SIZES)-1, idx)]
         self.set_font_size(new)
         if hasattr(self, "font_size_label"): self.font_size_label.setText(str(new))
-    def align_center(self): self.editor.setAlignment(Qt.AlignmentFlag.AlignCenter if self.editor.alignment()!=Qt.AlignmentFlag.AlignCenter else Qt.AlignmentFlag.AlignLeft)
-    def bullet(self): self.editor.textCursor().insertList(QTextListFormat.Style.ListDisc)
-    def numbered(self): self.editor.textCursor().insertList(QTextListFormat.Style.ListDecimal)
-    def check_item(self): self.editor.textCursor().insertHtml("☐ ")
+    def align_center(self): self.format(lambda: self.editor.setAlignment(Qt.AlignmentFlag.AlignLeft if self.editor.alignment() & Qt.AlignmentFlag.AlignHCenter else Qt.AlignmentFlag.AlignCenter))
+    def bullet(self): self.format(lambda: self.toggle_list(QTextListFormat.Style.ListDisc))
+    def numbered(self): self.format(lambda: self.toggle_list(QTextListFormat.Style.ListDecimal))
+    def check_item(self): self.format(self.toggle_check_items)
+
+    def selected_blocks(self):
+        """Every line touched by the selection (or the cursor line)."""
+        cursor = self.editor.textCursor()
+        doc = self.editor.document()
+        block = doc.findBlock(cursor.selectionStart())
+        end = cursor.selectionEnd()
+        # A selection ending at the very start of a line does not include that line.
+        if cursor.hasSelection() and end == doc.findBlock(end).position():
+            end -= 1
+        last = doc.findBlock(end).blockNumber()
+        blocks = []
+        while block.isValid() and block.blockNumber() <= last:
+            blocks.append(block)
+            block = block.next()
+        return blocks
+
+    def toggle_list(self, style):
+        """Turn the selected lines into a list without replacing their text."""
+        blocks = self.selected_blocks()
+        remove = all(b.textList() and b.textList().format().style() == style for b in blocks)
+        edit = self.editor.textCursor()
+        edit.beginEditBlock()
+        if remove:
+            for block in blocks:
+                block.textList().remove(block)
+                cursor = QTextCursor(block)
+                fmt = cursor.blockFormat()
+                fmt.setIndent(0)
+                cursor.setBlockFormat(fmt)
+        else:
+            fmt = QTextListFormat()
+            fmt.setStyle(style)
+            target = QTextCursor(blocks[0]).createList(fmt)
+            for block in blocks[1:]:
+                target.add(block)
+        edit.endEditBlock()
+
+    def toggle_check_items(self):
+        """Add a checkbox to each selected line, or remove them if all have one."""
+        blocks = self.selected_blocks()
+        remove = all(b.text().startswith(("☐", "☑")) for b in blocks)
+        edit = self.editor.textCursor()
+        edit.beginEditBlock()
+        for block in blocks:
+            cursor = QTextCursor(block)
+            text = block.text()
+            if remove:
+                length = 2 if text[1:2] == " " else 1
+                cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, length)
+                cursor.removeSelectedText()
+                fmt = QTextCharFormat()
+                fmt.setFontStrikeOut(False)
+                cursor.select(QTextCursor.SelectionType.BlockUnderCursor)
+                cursor.mergeCharFormat(fmt)
+            elif not text.startswith(("☐", "☑")):
+                cursor.insertText("☐ ")
+        edit.endEditBlock()
 
     def continue_check_item(self):
         """Add an unchecked checkbox after Enter from a checkbox line."""
@@ -1170,8 +1278,9 @@ class SideMemo(QMainWindow):
         return super().eventFilter(watched, event)
     def setup_single_instance(self):
         self.server = QLocalServer(self)
-        self.server.removeServer("SideMemoSingleInstance")
-        self.server.listen("SideMemoSingleInstance")
+        self.server_name = SINGLE_INSTANCE_NAME
+        self.server.removeServer(self.server_name)
+        self.server.listen(self.server_name)
         self.server.newConnection.connect(self.on_new_connection)
 
     def on_new_connection(self):
@@ -1197,30 +1306,11 @@ class SideMemo(QMainWindow):
         return hashlib.sha256((client.url + "|" + client.user_id).encode()).hexdigest() if client.signed_in else "local"
 
     def switch_account_data(self, scope):
-        if self.data.get("account_scope", "local") == scope:
-            return
-        self.save_timer.stop()
-        self.save_editor()
-        profiles = DATA_DIR / "accounts"
-        profiles.mkdir(parents=True, exist_ok=True)
-        previous = self.data.get("account_scope", "legacy-unassigned-" + uuid.uuid4().hex)
-        # Never use untrusted backup metadata as a filesystem path.
-        if not isinstance(previous, str) or not re.fullmatch(r"local|[0-9a-f]{64}|legacy-unassigned-[0-9a-f]{32}", previous):
-            previous = "legacy-unassigned-" + uuid.uuid4().hex
-        atomic_json(profiles / (previous + ".json"), self.data)
-        target = profiles / (scope + ".json")
-        if target.exists():
-            replacement = read_data(target, DEFAULT)
-        else:
-            replacement = json.loads(json.dumps(DEFAULT))
-            for key in ("sync_url", "sync_key"):
-                replacement["settings"][key] = self.data["settings"].get(key, "")
-        replacement["account_scope"] = scope
-        save_data(replacement)
-        self.data = replacement
-        self.active = 0
-        self.set_note(0)
-        show_recovery_notices(self)
+        # Kept as a compatibility shim for existing login/sync call sites.
+        # Do not partition the PC's notes by the signed-in cloud account.
+        if self.data.get("account_scope") != "local":
+            self.data["account_scope"] = "local"
+            save_data(self.data)
 
     def require_idle_auth(self):
         if getattr(self, "_syncing", False):
@@ -1243,6 +1333,7 @@ class SideMemo(QMainWindow):
         self.switch_account_data(self.account_scope(client))
         save_session(session)
         self.data["settings"]["sync_enabled"] = True
+        self.data["settings"]["cloud_bootstrap_pending"] = True
         self.data["settings"]["sync_email"] = email
         save_data(self.data)
         self.sync_now(manual=True, initial=True)
@@ -1260,6 +1351,7 @@ class SideMemo(QMainWindow):
         self.switch_account_data(self.account_scope(client))
         save_session(session)
         self.data["settings"]["sync_enabled"] = True
+        self.data["settings"]["cloud_bootstrap_pending"] = True
         self.data["settings"]["sync_email"] = email
         save_data(self.data)
         self.sync_now(manual=True, initial=True)
@@ -1354,7 +1446,7 @@ class SideMemo(QMainWindow):
                     and position == sent.get("position") and self.note_payload(note) == sent.get("payload")):
                 note["synced_at"] = stamp
 
-    def merge_remote_notes(self, rows: list[dict]) -> bool:
+    def merge_remote_notes(self, rows: list[dict], prefer_remote: bool = False) -> bool:
         """Fold server rows into local state. Returns True when data changed."""
         changed = False
         by_id = {str(n.get("id")): n for n in self.data.get("notes", [])}
@@ -1365,7 +1457,7 @@ class SideMemo(QMainWindow):
                 continue
             remote_stamp = row.get("updated_at") or ""
             if row.get("deleted"):
-                if note_id in by_id and not by_id[note_id].get("synced_at"):
+                if note_id in by_id and not prefer_remote and not by_id[note_id].get("synced_at"):
                     continue
                 if note_id in by_id:
                     by_id.pop(note_id)
@@ -1383,8 +1475,9 @@ class SideMemo(QMainWindow):
                 fresh.append((int(row.get("position") or 0), note_id))
                 changed = True
                 continue
-            # Local edits not yet pushed stay authoritative for this cycle.
-            if not local.get("synced_at"):
+            # On a deliberate account reconnect the cloud must not be overwritten
+            # by stale local data; otherwise unsent local edits remain authoritative.
+            if not prefer_remote and not local.get("synced_at"):
                 continue
             if local.get("synced_at") == remote_stamp:
                 continue
@@ -1454,9 +1547,9 @@ class SideMemo(QMainWindow):
         self.save_editor()
         self._syncing = True
         s = self.data["settings"]
-        # The first sync on a PC adopts what is already in the cloud instead of
-        # overwriting it with this machine's defaults.
-        pull_only = not s.get("settings_initialized")
+        # Read the signed-in user's cloud notes before sending starter notes.
+        # This avoids replacing web notes with untouched defaults on this PC.
+        pull_only = bool(s.get("cloud_bootstrap_pending")) or self.notes_are_pristine()
         push_settings = None if (pull_only or s.get("settings_synced_at")) else self.settings_payload()
         worker = SyncCycle(client, self.build_push_rows(), push_settings, None, self,
                            pull_only=pull_only)
@@ -1479,9 +1572,12 @@ class SideMemo(QMainWindow):
     def notes_are_pristine(self) -> bool:
         """True when this PC still only holds the untouched starter notes."""
         notes = self.data.get("notes", [])
-        if not notes or len(notes) > 4:
+        if len(notes) != len(DEFAULT["notes"]):
             return False
-        for note in notes:
+        for index, note in enumerate(notes):
+            starter = DEFAULT["notes"][index]
+            if note.get("title") != starter["title"] or note.get("theme") != starter["theme"]:
+                return False
             document = QTextDocument()
             document.setHtml(str(note.get("html") or ""))
             text = document.toPlainText().strip()
@@ -1492,12 +1588,15 @@ class SideMemo(QMainWindow):
     def on_sync_done(self, rows, settings_row, pushed_rows, pushed_settings, initial: bool):
         # Capture edits still waiting in the debounce timer before accepting ACKs.
         self.save_editor()
-        first_pull = not self.data["settings"].get("settings_initialized")
+        bootstrap = bool(self.data["settings"].get("cloud_bootstrap_pending"))
+        first_pull = bootstrap or not self.data["settings"].get("settings_initialized")
         self.data["settings"]["settings_initialized"] = True
+        self.data["settings"]["cloud_bootstrap_pending"] = False
         remote_notes = [r for r in (rows or []) if r.get("note_id") and not r.get("deleted")]
-        if first_pull and remote_notes and self.notes_are_pristine():
-            # 아직 아무것도 쓰지 않은 새 설치라면 클라우드 메모로 대체합니다.
+        if remote_notes and self.notes_are_pristine():
+            # 새/초기화된 PC에서는 웹에 보존된 메모를 기본 메모 대신 채택합니다.
             self.data["notes"] = []
+            self.data["tombstones"] = {}
         if first_pull and not remote_notes:
             # 클라우드가 비어 있으면 이 PC의 메모를 바로 올립니다.
             QTimer.singleShot(120, lambda: self.sync_now())
@@ -1505,7 +1604,7 @@ class SideMemo(QMainWindow):
         if (pushed_settings and pushed_settings.get("updated_at")
                 and pushed_settings.get("_sent") == self.settings_payload()):
             self.data["settings"]["settings_synced_at"] = pushed_settings["updated_at"]
-        changed = self.merge_remote_notes(rows)
+        changed = self.merge_remote_notes(rows, prefer_remote=bootstrap)
         if not pushed_settings:
             # 방금 올린 설정을 서버의 이전 값으로 되돌리지 않습니다.
             changed = self.merge_remote_settings(settings_row) or changed
@@ -1591,7 +1690,7 @@ if __name__ == "__main__":
 
     # Check if another instance is already running
     socket = QLocalSocket()
-    socket.connectToServer("SideMemoSingleInstance")
+    socket.connectToServer(SINGLE_INSTANCE_NAME)
     if socket.waitForConnected(500):
         # Already running: notify existing instance to show and raise, then exit
         socket.write(b"SHOW")
