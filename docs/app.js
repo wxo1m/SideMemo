@@ -446,7 +446,7 @@
       setStatus("백업 메모 " + incoming.length + "개를 복원했습니다. 클라우드에 저장하는 중입니다.");
     }).catch(function (err) {
       setStatus("백업 복원 실패: " + (err.message || "파일을 읽을 수 없습니다."), true);
-    }).then(function () { ui.backupFile.value = ""; });
+    }).then(function () { if (ui.backupFile) ui.backupFile.value = ""; });
   }
 
   /* ------------------------------------------------------------------ 실시간 */
@@ -473,8 +473,8 @@
     ui.account.textContent = signed ? (user.email || "로그인됨") : "로그인되지 않음";
     ui.loginBtn.classList.toggle("hidden", signed);
     ui.logoutBtn.classList.toggle("hidden", !signed);
-    ui.backupExportBtn.disabled = !signed;
-    ui.backupImportBtn.disabled = !signed;
+    if (ui.backupExportBtn) ui.backupExportBtn.disabled = !signed;
+    if (ui.backupImportBtn) ui.backupImportBtn.disabled = !signed;
     renderEditor();
   }
 
@@ -560,8 +560,15 @@
   function insertChecklist() { exec("insertHTML", "☐&nbsp;"); }
 
   /* ------------------------------------------------------------------ 초기화 */
+  /* A cached older index.html can be served with a newer app.js for a few
+     minutes after a deploy (GitHub Pages caches both). Skip controls that
+     page does not have instead of aborting start-up. */
+  function on(el, type, handler) {
+    if (el) el.addEventListener(type, handler);
+  }
+
   function bindUi() {
-    ui.editor.addEventListener("paste", function (event) {
+    on(ui.editor, "paste", function (event) {
       event.preventDefault();
       var data = event.clipboardData;
       if (!data) return;
@@ -569,14 +576,14 @@
       if (html) exec("insertHTML", clean(html));
       else exec("insertText", data.getData("text/plain"));
     });
-    ui.editor.addEventListener("drop", function (event) { event.preventDefault(); });
-    ui.title.addEventListener("input", function () {
+    on(ui.editor, "drop", function (event) { event.preventDefault(); });
+    on(ui.title, "input", function () {
       if (noteFromEditor()) { renderRail(); schedulePush(); }
     });
-    ui.editor.addEventListener("input", function () {
+    on(ui.editor, "input", function () {
       if (noteFromEditor()) { renderRail(); schedulePush(); }
     });
-    ui.editor.addEventListener("keydown", function (event) {
+    on(ui.editor, "keydown", function (event) {
       /* 체크리스트 줄에서 Enter → 다음 줄에도 체크박스 */
       if (event.key !== "Enter" || event.shiftKey) return;
       var sel = window.getSelection();
@@ -596,13 +603,13 @@
         exec("insertHTML", "☐&nbsp;");
       }
     });
-    ui.addBtn.addEventListener("click", function () {
+    on(ui.addBtn, "click", function () {
       flushEdits();
       notes.push(blankNote(notes.length));
       active = notes.length - 1;
       render(); schedulePush();
     });
-    ui.delBtn.addEventListener("click", function () {
+    on(ui.delBtn, "click", function () {
       var note = notes[active];
       if (!note) return;
       if (!window.confirm('"' + (note.title || "메모") + '" 메모를 삭제할까요?')) return;
@@ -614,24 +621,24 @@
       render();
       pushDirty();
     });
-    Array.prototype.forEach.call(ui.toolbar.querySelectorAll("button[data-cmd]"), function (button) {
+    if (ui.toolbar) Array.prototype.forEach.call(ui.toolbar.querySelectorAll("button[data-cmd]"), function (button) {
       button.addEventListener("mousedown", function (e) { e.preventDefault(); });
       button.addEventListener("click", function () { exec(button.getAttribute("data-cmd")); });
     });
-    ui.checkBtn.addEventListener("mousedown", function (e) { e.preventDefault(); });
-    ui.checkBtn.addEventListener("click", insertChecklist);
-    ui.fontSize.addEventListener("change", function () { setFontSize(ui.fontSize.value); });
-    ui.syncBtn.addEventListener("click", function () { syncNow(); });
-    ui.backupExportBtn.addEventListener("click", downloadBackup);
-    ui.backupImportBtn.addEventListener("click", function () { ui.backupFile.click(); });
-    ui.backupFile.addEventListener("change", function () { restoreBackupFile(ui.backupFile.files && ui.backupFile.files[0]); });
-    ui.loginBtn.addEventListener("click", function () { ui.loginErr.classList.add("hidden"); ui.dlg.showModal(); });
-    ui.logoutBtn.addEventListener("click", signOut);
-    ui.signinBtn.addEventListener("click", function () { signIn(false); });
-    ui.signupBtn.addEventListener("click", function () { signIn(true); });
-    ui.closeDlg.addEventListener("click", function () { ui.dlg.close(); });
-    ui.dlg.addEventListener("submit", function (e) { e.preventDefault(); signIn(false); });
-    ui.themeBtn.addEventListener("click", function () {
+    on(ui.checkBtn, "mousedown", function (e) { e.preventDefault(); });
+    on(ui.checkBtn, "click", insertChecklist);
+    on(ui.fontSize, "change", function () { setFontSize(ui.fontSize.value); });
+    on(ui.syncBtn, "click", function () { syncNow(); });
+    on(ui.backupExportBtn, "click", downloadBackup);
+    on(ui.backupImportBtn, "click", function () { if (ui.backupFile) ui.backupFile.click(); });
+    on(ui.backupFile, "change", function () { restoreBackupFile(ui.backupFile.files && ui.backupFile.files[0]); });
+    on(ui.loginBtn, "click", function () { ui.loginErr.classList.add("hidden"); ui.dlg.showModal(); });
+    on(ui.logoutBtn, "click", signOut);
+    on(ui.signinBtn, "click", function () { signIn(false); });
+    on(ui.signupBtn, "click", function () { signIn(true); });
+    on(ui.closeDlg, "click", function () { ui.dlg.close(); });
+    on(ui.dlg, "submit", function (e) { e.preventDefault(); signIn(false); });
+    on(ui.themeBtn, "click", function () {
       document.body.classList.toggle("dark");
       var dark = document.body.classList.contains("dark");
       ui.themeBtn.textContent = dark ? "라이트 모드" : "다크 모드";
