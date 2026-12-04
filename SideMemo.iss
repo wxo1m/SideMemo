@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppName=SideMemo
-AppVersion=1.0.8
-AppVerName=SideMemo 1.0.8
+AppVersion=1.0.8-2
+AppVerName=SideMemo 1.0.8-2
 AppPublisher=SideMemo
 AppPublisherURL=https://github.com/wxo1m/SideMemo
 AppSupportURL=https://github.com/wxo1m/SideMemo
@@ -9,8 +9,8 @@ AppUpdatesURL=https://github.com/wxo1m/SideMemo/releases
 VersionInfoCompany=SideMemo
 VersionInfoDescription=SideMemo Setup
 VersionInfoProductName=SideMemo
-VersionInfoProductVersion=1.0.8
-VersionInfoVersion=1.0.8.0
+VersionInfoProductVersion=1.0.8.2
+VersionInfoVersion=1.0.8.2
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 DefaultDirName={localappdata}\Programs\SideMemo
