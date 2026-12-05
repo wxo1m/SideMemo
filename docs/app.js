@@ -557,7 +557,216 @@
     flushEdits();
   }
 
-  function insertChecklist() { exec("insertHTML", "☐&nbsp;"); }
+  /* ------------------------------------------------------------ 체크리스트 */
+  /* 데스크톱과 같은 형식: 줄 맨 앞의 ☐/☑ 글자, 체크된 줄은 취소선. */
+  var BLOCK_TAG = /^(P|DIV|LI|H[1-6]|BLOCKQUOTE|PRE)$/;
+  var BOX = /^[\s ​]*[☐☑]/;
+
+  function isBlock(node) { return node && node.nodeType === 1 && BLOCK_TAG.test(node.tagName); }
+
+  /* 노드가 속한 줄의 블록. 편집 영역 바로 아래 글자(첫 줄 등)는 div로 감싸 줄을 만든다. */
+  function lineBlock(node) {
+    if (!node || !ui.editor.contains(node) || node === ui.editor) return null;
+    var cur = node;
+    while (cur && cur !== ui.editor) {
+      if (isBlock(cur)) return cur;
+      if (cur.parentNode === ui.editor) break;
+      cur = cur.parentNode;
+    }
+    if (!cur || cur === ui.editor) return null;
+    var start = cur, end = cur;
+    while (start.previousSibling && !isBlock(start.previousSibling) && start.previousSibling.nodeName !== "BR") start = start.previousSibling;
+    while (end.nextSibling && !isBlock(end.nextSibling) && end.nextSibling.nodeName !== "BR") end = end.nextSibling;
+    var div = document.createElement("div");
+    ui.editor.insertBefore(div, start);
+    var n = start;
+    while (n) {
+      var next = n === end ? null : n.nextSibling;
+      div.appendChild(n);
+      n = next;
+    }
+    if (div.nextSibling && div.nextSibling.nodeName === "BR") ui.editor.removeChild(div.nextSibling);
+    return div;
+  }
+
+  /* 블록 안의 첫 체크박스 글자 위치 {node, offset} */
+  function findBox(block) {
+    if (!BOX.test(block.textContent || "")) return null;
+    var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, null);
+    var t;
+    while ((t = walker.nextNode())) {
+      var m = /[☐☑]/.exec(t.data);
+      if (m) return { node: t, offset: m.index };
+      if (/[^\s ​]/.test(t.data)) return null;
+    }
+    return null;
+  }
+
+  function setStrike(block, on) {
+    block.style.textDecoration = on ? "line-through" : "";
+    if (!block.getAttribute("style")) block.removeAttribute("style");
+  }
+
+  function toggleBoxAt(block) {
+    var box = block && findBox(block);
+    if (!box) return false;
+    var checked = box.node.data.charAt(box.offset) === "☐";
+    box.node.replaceData(box.offset, 1, checked ? "☑" : "☐");
+    setStrike(block, checked);
+    flushEdits();
+    return true;
+  }
+
+  function selectedLines() {
+    var sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return [];
+    var range = sel.getRangeAt(0);
+    if (!ui.editor.contains(range.commonAncestorContainer) && range.commonAncestorContainer !== ui.editor) return [];
+    var start = range.startContainer;
+    if (start.nodeType === 1 && start.childNodes.length) {
+      start = start.childNodes[Math.min(range.startOffset, start.childNodes.length - 1)];
+    }
+    if (range.collapsed) {
+      var only = lineBlock(start);
+      return only ? [only] : [];
+    }
+    /* 선택 범위의 모든 줄: 감싸지지 않은 줄도 블록으로 만든 뒤 교차하는 블록을 모은다.
+       노드를 옮기면 선택 범위가 틀어지므로 경계를 저장했다가 되돌린다. */
+    var saved = [range.startContainer, range.startOffset, range.endContainer, range.endOffset];
+    Array.prototype.slice.call(ui.editor.childNodes).filter(function (n) {
+      return !isBlock(n) && n.nodeName !== "BR" && range.intersectsNode(n);
+    }).forEach(function (n) { if (n.parentNode === ui.editor) lineBlock(n); });
+    if (ui.editor.contains(saved[0]) && ui.editor.contains(saved[2])) {
+      try {
+        var restored = document.createRange();
+        restored.setStart(saved[0], saved[1]);
+        restored.setEnd(saved[2], saved[3]);
+        sel.removeAllRanges();
+        sel.addRange(restored);
+        range = restored;
+      } catch (e) { /* 편집 영역 기준 오프셋이 바뀐 경우: 현재 범위를 쓴다 */ }
+    }
+    var first = lineBlock(start);
+    var out = [];
+    Array.prototype.forEach.call(ui.editor.querySelectorAll("p,div,li,h1,h2,h3,h4,h5,h6,blockquote,pre"), function (b) {
+      if (!range.intersectsNode(b)) return;
+      if (b.querySelector("p,div,li,h1,h2,h3,h4,h5,h6,blockquote,pre")) return;  /* 가장 안쪽 줄만 */
+      out.push(b);
+    });
+    if (!out.length && first) out.push(first);
+    return out;
+  }
+
+  function insertChecklist() {
+    ui.editor.focus();
+    var lines = selectedLines();
+    if (!lines.length) {
+      /* 빈 편집기: 첫 줄을 만들어 체크박스를 넣는다 */
+      var div = document.createElement("div");
+      div.textContent = "☐ ";
+      ui.editor.innerHTML = "";
+      ui.editor.appendChild(div);
+      placeCaret(div.firstChild, 2);
+      flushEdits();
+      return;
+    }
+    var remove = lines.every(function (b) { return findBox(b); });
+    lines.forEach(function (b) {
+      var box = findBox(b);
+      if (remove) {
+        var data = box.node.data;
+        var len = /[  ]/.test(data.charAt(box.offset + 1)) ? 2 : 1;
+        box.node.deleteData(box.offset, len);
+        setStrike(b, false);
+        if (!b.textContent && !b.querySelector("br")) b.appendChild(document.createElement("br"));
+      } else if (!box) {
+        if (b.childNodes.length === 1 && b.firstChild.nodeName === "BR") b.removeChild(b.firstChild);
+        b.insertBefore(document.createTextNode("☐ "), b.firstChild);
+      }
+    });
+    if (!remove && lines.length === 1) {
+      var t = findBox(lines[0]);
+      var sel = window.getSelection();
+      if (t && sel && sel.isCollapsed && t.node.data.length >= t.offset + 2 && lineText(lines[0]).length <= 2) placeCaret(t.node, t.offset + 2);
+    }
+    flushEdits();
+  }
+
+  function lineText(block) { return (block.textContent || "").replace(/[​]/g, ""); }
+
+  function placeCaret(node, offset) {
+    var sel = window.getSelection();
+    var r = document.createRange();
+    r.setStart(node, offset);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  /* 체크박스 줄에서 Enter → 새 줄에 빈 체크박스. 체크박스만 있는 줄이면 체크리스트를 끝낸다. */
+  function continueChecklist(event) {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    var sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return;
+    var block = lineBlock(sel.getRangeAt(0).startContainer);
+    if (!block || !findBox(block)) return;
+    event.preventDefault();
+    if (!/[^\s ​☐☑]/.test(lineText(block))) {
+      var box = findBox(block);
+      box.node.deleteData(box.offset, Math.min(2, box.node.data.length - box.offset));
+      setStrike(block, false);
+      if (!block.textContent) { block.innerHTML = ""; block.appendChild(document.createElement("br")); }
+      placeCaret(block, 0);
+      flushEdits();
+      return;
+    }
+    /* 커서 뒤 내용을 새 줄로 옮긴다 */
+    var range = sel.getRangeAt(0);
+    var tail = document.createRange();
+    tail.setStart(range.startContainer, range.startOffset);
+    tail.setEnd(block, block.childNodes.length);
+    var rest = tail.extractContents();
+    var line = document.createElement(block.tagName === "LI" ? "li" : block.tagName === "P" ? "p" : "div");
+    ["text-align", "font-size"].forEach(function (k) {
+      var v = block.style.getPropertyValue(k);
+      if (v) line.style.setProperty(k, v);
+    });
+    var lead = document.createTextNode("☐ ");
+    line.appendChild(lead);
+    line.appendChild(rest);
+    /* 줄 안의 취소선(데스크톱이 글자 서식으로 넣은 것)은 새 줄에 넘기지 않는다 */
+    Array.prototype.forEach.call(line.querySelectorAll("[style]"), function (el) {
+      el.style.textDecoration = "";
+      if (!el.getAttribute("style")) el.removeAttribute("style");
+    });
+    if (!block.textContent && !block.querySelector("br")) block.appendChild(document.createElement("br"));
+    block.parentNode.insertBefore(line, block.nextSibling);
+    placeCaret(lead, 2);
+    flushEdits();
+  }
+
+  /* 체크박스 글자를 누르면 ☐ ↔ ☑, 체크된 줄은 취소선 */
+  function clickChecklist(event) {
+    if (event.button !== 0 || ui.editor.getAttribute("contenteditable") !== "true") return;
+    var pos = null;
+    if (document.caretPositionFromPoint) {
+      var cp = document.caretPositionFromPoint(event.clientX, event.clientY);
+      if (cp) pos = { node: cp.offsetNode, offset: cp.offset };
+    } else if (document.caretRangeFromPoint) {
+      var cr = document.caretRangeFromPoint(event.clientX, event.clientY);
+      if (cr) pos = { node: cr.startContainer, offset: cr.startOffset };
+    }
+    if (!pos || pos.node.nodeType !== 3) return;
+    var data = pos.node.data;
+    var hit = "☐☑".indexOf(data.charAt(pos.offset)) >= 0 ? pos.offset
+      : "☐☑".indexOf(data.charAt(pos.offset - 1)) >= 0 ? pos.offset - 1 : -1;
+    if (hit < 0) return;
+    var block = lineBlock(pos.node);
+    var box = block && findBox(block);
+    if (!box || box.node !== pos.node || box.offset !== hit) return;  /* 줄 맨 앞 체크박스만 */
+    event.preventDefault();
+    toggleBoxAt(block);
+  }
 
   /* ------------------------------------------------------------------ 초기화 */
   /* A cached older index.html can be served with a newer app.js for a few
@@ -583,26 +792,8 @@
     on(ui.editor, "input", function () {
       if (noteFromEditor()) { renderRail(); schedulePush(); }
     });
-    on(ui.editor, "keydown", function (event) {
-      /* 체크리스트 줄에서 Enter → 다음 줄에도 체크박스 */
-      if (event.key !== "Enter" || event.shiftKey) return;
-      var sel = window.getSelection();
-      if (!sel || !sel.rangeCount) return;
-      var range = sel.getRangeAt(0);
-      if (!ui.editor.contains(range.startContainer)) return;
-      var node = range.startContainer;
-      if (node.nodeType === 3) node = node.parentNode;
-      var text = "";
-      while (node && node !== ui.editor) {
-        if (node.nodeType === 1 && node.tagName === "DIV") { text = node.textContent || ""; break; }
-        node = node.parentNode;
-      }
-      if (!text) text = ui.editor.textContent || "";
-      if (text.trim().indexOf("☐") === 0) {
-        event.preventDefault();
-        exec("insertHTML", "☐&nbsp;");
-      }
-    });
+    on(ui.editor, "keydown", continueChecklist);
+    on(ui.editor, "click", clickChecklist);
     on(ui.addBtn, "click", function () {
       flushEdits();
       notes.push(blankNote(notes.length));
