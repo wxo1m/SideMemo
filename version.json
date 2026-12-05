@@ -1,1 +1,1 @@
-{"version": "1.0.8-2", "prerelease": true, "repository": "wxo1m/SideMemo", "release_notes": "메모 하단바 서식 버튼(취소선·목록·체크박스) 오류를 고치고 켜진 서식을 하이라이트로 표시합니다. 웹에 백업 다운로드/복원을 추가하고 휴대폰 화면 배치를 개선했습니다."}
+{"version": "1.0.8-2", "prerelease": false, "repository": "wxo1m/SideMemo", "release_notes": "메모 하단바 서식 버튼(취소선·목록·체크박스) 오류를 고치고 켜진 서식을 하이라이트로 표시합니다. 웹에 백업 다운로드/복원을 추가하고 휴대폰 화면 배치를 개선했습니다."}
