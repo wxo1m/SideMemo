@@ -47,7 +47,7 @@ from sidememo_sync import AuthExpiredError, SyncError, SupabaseClient
 from sidememo_storage import atomic_json, read_data, restore_backup, write_backup, RECOVERY_NOTICES
 
 APP_NAME = "SideMemo"
-APP_VERSION = "1.0.8-2"
+APP_VERSION = "1.0.9"
 GITHUB_REPO = "wxo1m/SideMemo"
 DEFAULT_SYNC_URL = "https://ztabepbxljzsojsefhis.supabase.co"
 DEFAULT_SYNC_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inp0YWJlcGJ4bGp6c29qc2VmaGlzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI5MjU0NzEsImV4cCI6MjEwODUwMTQ3MX0.bHZXXfl8ROU6-dsprD1aLqteTx7ZEqKA_57o7Etap1M"
@@ -532,6 +532,7 @@ def check_for_updates(parent=None, silent_if_latest=True):
 
 
 ATTACH_SYNC_LIMIT = 1_500_000  # 1.5MB - keep the synced JSON payload reasonable
+LIVE_SAVE_MS = 300  # 글자를 고친 뒤 저장하고 클라우드로 보내기까지의 시간
 
 
 def attachment_to_data_uri(path: str) -> str:
@@ -557,12 +558,13 @@ class SyncCycle(QThread):
     auth_lost = Signal()
 
     def __init__(self, client: SupabaseClient, push_rows: list[dict], push_settings: dict | None,
-                 since: str | None, parent=None, pull_only: bool = False):
+                 since: str | None, parent=None, pull_only: bool = False, push_only: bool = False):
         super().__init__(parent)
         self.client = client
         self.push_rows = [] if pull_only else copy.deepcopy(push_rows)
         self.push_settings = None if pull_only else copy.deepcopy(push_settings)
         self.since = since
+        self.push_only = push_only
 
     def run(self):
         try:
@@ -573,6 +575,10 @@ class SyncCycle(QThread):
                 row["_sent"] = sent.get(str(row.get("note_id")))
             if pushed_settings:
                 pushed_settings["_sent"] = self.push_settings
+            if self.push_only:
+                # 편집 즉시 전송: 받기는 주기 동기화가 맡습니다.
+                self.completed.emit([], None, pushed_rows or [], pushed_settings)
+                return
             rows = self.client.pull_notes(self.since)
             settings_row = self.client.pull_settings()
             self.completed.emit(rows, settings_row, pushed_rows or [], pushed_settings)
@@ -873,9 +879,9 @@ class SideMemo(QMainWindow):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setStyleSheet(STYLE); self.build(); self.setup_tray(); self.setup_single_instance(); self.register_hotkey(); self.set_note(0); self.reposition(); self.page.hide(); self.show(); self.raise_()
-        self.save_timer = QTimer(self); self.save_timer.setSingleShot(True); self.save_timer.timeout.connect(self.save_editor)
+        self.save_timer = QTimer(self); self.save_timer.setSingleShot(True); self.save_timer.timeout.connect(self.save_and_push)
         QTimer.singleShot(2500, lambda: check_for_updates(parent=self, silent_if_latest=True))
-        self._sync_client = None; self._syncing = False; self._sync_since = None; self._sync_status = ""
+        self._sync_client = None; self._syncing = False; self._sync_since = None; self._sync_status = ""; self._live_pending = False
         QTimer.singleShot(1500, self.start_sync_timer)
         QTimer.singleShot(0, lambda: show_recovery_notices(self))
 
@@ -963,7 +969,15 @@ class SideMemo(QMainWindow):
                 note["html"] = html
             save_data(self.data)
 
-    def queue_save(self): self.save_timer.start(650) if hasattr(self,"save_timer") else None
+    def queue_save(self):
+        """Save shortly after an edit. The timer is not restarted while it runs,
+        so continuous typing is still saved (and sent to the cloud) every LIVE_SAVE_MS."""
+        if hasattr(self, "save_timer") and not self.save_timer.isActive():
+            self.save_timer.start(LIVE_SAVE_MS)
+
+    def save_and_push(self):
+        self.save_editor()
+        self.push_live_edits()
     def format(self, fn): fn(); self.editor.setFocus(); self.queue_save(); self.update_format_buttons()
 
     def update_format_buttons(self, *_):
@@ -1555,9 +1569,49 @@ class SideMemo(QMainWindow):
                            pull_only=pull_only)
         worker.completed.connect(lambda rows, srow, pushed, spushed: self.on_sync_done(rows, srow, pushed, spushed, initial))
         worker.failed.connect(lambda msg: self.on_sync_failed(msg, manual))
-        worker.finished.connect(lambda: setattr(self, "_syncing", False))
+        worker.finished.connect(self.on_sync_worker_finished)
         self._sync_worker = worker
         worker.start()
+
+    def on_sync_worker_finished(self):
+        self._syncing = False
+        if self._live_pending:
+            # 전송 중에 더 고친 내용을 이어서 보냅니다.
+            self._live_pending = False
+            QTimer.singleShot(0, self.push_live_edits)
+
+    def push_live_edits(self):
+        """Send the notes edited on this PC right away, so the web shows each change."""
+        s = self.data["settings"]
+        if not s.get("sync_enabled"):
+            return
+        # 첫 동기화(클라우드 메모 받기)가 끝나기 전에는 이 PC의 메모를 올리지 않습니다.
+        if s.get("cloud_bootstrap_pending") or not s.get("settings_initialized"):
+            return
+        if getattr(self, "_syncing", False):
+            self._live_pending = True
+            return
+        client = self.sync_client()
+        if not client.configured or not client.signed_in:
+            return
+        self.switch_account_data(self.account_scope(client))
+        rows = self.build_push_rows()
+        if not rows:
+            return
+        self._syncing = True
+        worker = SyncCycle(client, rows, None, None, self, push_only=True)
+        worker.completed.connect(lambda _rows, _srow, pushed, _sp: self.on_live_push_done(pushed))
+        worker.failed.connect(lambda msg: self.on_sync_failed(msg, False))
+        worker.finished.connect(self.on_sync_worker_finished)
+        self._sync_worker = worker
+        worker.start()
+
+    def on_live_push_done(self, pushed_rows):
+        # confirm_pushed only stamps notes whose content still matches what was sent,
+        # so edits typed during the upload stay marked for the next push.
+        self.confirm_pushed(pushed_rows)
+        save_data(self.data)
+        self._sync_status = f"마지막 동기화 {datetime.now().strftime('%H:%M:%S')}"
 
     def settings_are_pristine(self) -> bool:
         """True when the shared settings are still the stock values."""

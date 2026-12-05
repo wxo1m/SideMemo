@@ -260,4 +260,73 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(SyncError):client.pull_notes()
             self.assertEqual(bool(client.session),status in (429,500))
 
+    # ---- 1.0.9: 편집 즉시 전송 (모의 클라이언트, 네트워크 없음)
+    def live_obj(self, pushes, signed_in=True):
+        class Live(types.SimpleNamespace): pass                    # Qt signal connect needs weakref support
+        base=self.obj(); obj=Live(**{k:v for k,v in vars(base).items() if not isinstance(v,types.MethodType)})
+        for name in ('note_payload','confirm_pushed','merge_remote_notes','notes_are_pristine'):
+            setattr(obj,name,types.MethodType(getattr(app.SideMemo,name),obj))
+        s=obj.data['settings']
+        s.update(sync_enabled=True,settings_initialized=True,cloud_bootstrap_pending=False)
+        def push_notes(rows):
+            pushes.append(copy.deepcopy(rows)); return [dict(r,updated_at='stamp-%d'%len(pushes)) for r in rows]
+        client=types.SimpleNamespace(configured=True,signed_in=signed_in,user_id='U',push_notes=push_notes,
+            push_settings=lambda s:None,pull_notes=lambda since:self.fail('live push must not pull'),pull_settings=lambda:self.fail('no pull'))
+        obj._syncing=False; obj._live_pending=False; obj._sync_status=''
+        obj.sync_client=lambda:client; obj.account_scope=lambda c:'local'; obj.switch_account_data=lambda scope:None
+        obj.on_sync_failed=lambda msg,manual:self.fail(msg)
+        for name in ('push_live_edits','on_live_push_done','on_sync_worker_finished','build_push_rows'):
+            setattr(obj,name,types.MethodType(getattr(app.SideMemo,name),obj))
+        obj.workers=[]
+        class Worker(app.SyncCycle):
+            def __init__(w,*a,**k): super().__init__(*a[:4],None,**k); obj.workers.append(w)
+            def start(w): pass
+        return obj,Worker
+
+    def finish(self, obj):
+        w=obj.workers.pop(0); w.run(); app.SideMemo.on_sync_worker_finished(obj)
+        for _ in range(3): qt.processEvents()
+
+    def test_LIVE_edit_is_pushed_without_pull(self):
+        pushes=[]; obj,Worker=self.live_obj(pushes)
+        with patch.object(app,'SyncCycle',Worker):
+            obj.data['notes'][0]['html']='<p>가</p>'; obj.data['notes'][0].pop('synced_at',None)
+            obj.push_live_edits(); self.assertTrue(obj._syncing); self.finish(obj)
+        self.assertEqual(len(pushes),1); self.assertFalse(obj._syncing)
+        self.assertEqual(obj.data['notes'][0]['synced_at'],'stamp-1')
+        self.assertEqual(app.load_data()['notes'][0]['synced_at'],'stamp-1')
+
+    def test_LIVE_typing_during_upload_is_sent_next(self):
+        pushes=[]; obj,Worker=self.live_obj(pushes)
+        with patch.object(app,'SyncCycle',Worker):
+            note=obj.data['notes'][0]; note['html']='<p>가</p>'; note.pop('synced_at',None)
+            obj.push_live_edits()
+            note['html']='<p>가나</p>'; obj.push_live_edits()      # 전송 중 한 글자 더
+            self.assertTrue(obj._live_pending); self.assertEqual(len(obj.workers),1)
+            self.finish(obj)                                       # 첫 전송 완료 → 다음 전송 시작
+            self.assertFalse(note.get('synced_at'))                 # 보낸 내용과 달라 아직 미전송
+            self.assertEqual(len(obj.workers),1); self.finish(obj)
+        self.assertEqual([p[0]['payload']['html'] for p in pushes],['<p>가</p>','<p>가나</p>'])
+        self.assertEqual(note['synced_at'],'stamp-2')
+
+    def test_LIVE_guards(self):
+        for case in ('sync_off','bootstrap','not_initialized','signed_out','nothing_dirty'):
+            with self.subTest(case=case):
+                pushes=[]; obj,Worker=self.live_obj(pushes,signed_in=case!='signed_out'); s=obj.data['settings']
+                if case=='sync_off': s['sync_enabled']=False
+                if case=='bootstrap': s['cloud_bootstrap_pending']=True
+                if case=='not_initialized': s['settings_initialized']=False
+                for n in obj.data['notes']:
+                    if case=='nothing_dirty': n['synced_at']='old'
+                    else: n.pop('synced_at',None)
+                with patch.object(app,'SyncCycle',Worker): obj.push_live_edits()
+                self.assertEqual(obj.workers,[]); self.assertFalse(obj._syncing)
+
+    def test_LIVE_queue_save_throttles(self):
+        obj=types.SimpleNamespace(save_timer=app.QTimer()); obj.save_timer.setSingleShot(True)
+        app.SideMemo.queue_save(obj); first=obj.save_timer.remainingTime()
+        self.assertEqual(obj.save_timer.interval(),app.LIVE_SAVE_MS)
+        import time; time.sleep(0.1); app.SideMemo.queue_save(obj)
+        self.assertLess(obj.save_timer.remainingTime(),first)       # 타이핑이 이어져도 다시 늦추지 않음
+
 if __name__=='__main__':unittest.main(verbosity=2)
