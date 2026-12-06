@@ -196,6 +196,7 @@
     var locked = !user || !note;
     ui.title.value = note ? (note.title || "") : "";
     ui.editor.innerHTML = note ? clean(note.html) : "";
+    strikeCheckedLines();
     ui.editor.style.fontFamily = "'" + ((note && note.font) || settings.font || "맑은 고딕") + "', 'Segoe UI', sans-serif";
     ui.editor.style.fontSize = ((note && note.font_size) || 16) + "px";
     ui.editor.contentEditable = locked ? "false" : "true";
@@ -605,6 +606,31 @@
   function setStrike(block, on) {
     block.style.textDecoration = on ? "line-through" : "";
     if (!block.getAttribute("style")) block.removeAttribute("style");
+    if (on) return;
+    /* 데스크톱 앱은 취소선을 글자(span) 서식으로 저장하므로 해제할 때 안쪽 것도 지운다 */
+    Array.prototype.forEach.call(block.querySelectorAll("[style]"), function (el) {
+      var line = el.style.getPropertyValue("text-decoration-line");
+      if (line && line.indexOf("line-through") >= 0) {
+        var rest = line.replace("line-through", "").trim();
+        el.style.removeProperty("text-decoration");
+        if (rest) el.style.textDecorationLine = rest;
+        if (!el.getAttribute("style")) el.removeAttribute("style");
+      }
+    });
+    Array.prototype.forEach.call(block.querySelectorAll("s,strike,del"), function (el) {
+      while (el.firstChild) el.parentNode.insertBefore(el.firstChild, el);
+      el.parentNode.removeChild(el);
+    });
+  }
+
+  /* 체크(☑)된 줄은 항상 줄 전체에 취소선. 예전 데스크톱이 첫 화면 줄에만 넣은 경우도 바로잡는다. */
+  function strikeCheckedLines() {
+    Array.prototype.forEach.call(ui.editor.querySelectorAll("p,div,li,h1,h2,h3,h4,h5,h6,blockquote,pre"), function (b) {
+      var box = findBox(b);
+      if (box && box.node.data.charAt(box.offset) === "☑" && b.style.textDecorationLine.indexOf("line-through") < 0) {
+        setStrike(b, true);
+      }
+    });
   }
 
   function toggleBoxAt(block) {
