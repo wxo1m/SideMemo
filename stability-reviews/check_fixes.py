@@ -365,4 +365,72 @@ class Tests(unittest.TestCase):
         while not it.atEnd(): self.assertFalse(it.fragment().charFormat().fontStrikeOut()); it+=1
         self.assertTrue(app.SideMemo.block_fully_struck(block))
 
+    # --- 보안: 업데이트 검증 (RELEASE-01/02) ---
+    def test_SEC_release_url_only_github_release_assets(self):
+        ok='https://github.com/wxo1m/SideMemo/releases/download/v1.0.9/SideMemo-Setup.exe'
+        self.assertTrue(app.is_release_asset_url(ok))
+        for bad in ['http://github.com/wxo1m/SideMemo/releases/download/v1/x.exe',
+                    'https://raw.githubusercontent.com/wxo1m/SideMemo/main/installer/SideMemo-Setup.exe',
+                    'https://github.com/evil/SideMemo/releases/download/v1/x.exe',
+                    'https://github.com.evil.com/wxo1m/SideMemo/releases/download/v1/x.exe',
+                    'https://user@github.com/wxo1m/SideMemo/releases/download/v1/x.exe',
+                    'https://github.com/wxo1m/SideMemo/releases/download/../../evil/x.exe',
+                    'https://github.com/wxo1m/SideMemo/releases/download/v1/x.exe?x=1','']:
+            self.assertFalse(app.is_release_asset_url(bad),bad)
+        self.assertEqual(app.parse_sha256_digest('sha256:'+'A'*64),'a'*64)
+        for bad in ['', 'md5:abc', 'sha256:'+'a'*63, 'sha256:'+'g'*64]: self.assertEqual(app.parse_sha256_digest(bad),'')
+        asset={'name':'SideMemo-Setup.exe','browser_download_url':ok,'size':10,'digest':'sha256:'+'b'*64}
+        self.assertEqual(app.pick_release_installer({'assets':[asset]}),(ok,10,'b'*64))
+        self.assertEqual(app.pick_release_installer({'assets':[dict(asset,digest=None)]}),('',0,''))
+
+    def _run_download(self, body, digest, size=None):
+        import hashlib
+        class Resp(io.BytesIO):
+            headers={}
+            def __enter__(s): return s
+            def __exit__(s,*a): s.close()
+        url='https://github.com/wxo1m/SideMemo/releases/download/v9.9.9/SideMemo-Setup.exe'
+        w=app.DownloadWorker(url,'v9.9.9',digest,len(body) if size is None else size); out={}
+        w.finished.connect(lambda p:out.setdefault('ok',p)); w.error.connect(lambda e:out.setdefault('err',e))
+        with patch.object(app.tempfile,'gettempdir',return_value=str(self.root)), \
+             patch.object(app.tempfile,'tempdir',str(self.root)), \
+             patch.object(app.urllib.request,'urlopen',return_value=Resp(body)):
+            w.run()
+        return out
+
+    def test_SEC_download_checks_sha256(self):
+        import hashlib
+        body=b'MZ'+b'x'*1000; good=hashlib.sha256(body).hexdigest()
+        out=self._run_download(body,good); self.assertIn('ok',out); self.assertEqual(Path(out['ok']).read_bytes(),body)
+        Path(out['ok']).unlink()
+        out=self._run_download(body,'0'*64); self.assertIn('err',out)
+        out=self._run_download(body,good,size=len(body)+1); self.assertIn('err',out)
+        self.assertFalse(list(self.root.glob('SideMemo-Setup*')))   # 검증 실패 파일은 남지 않음
+
+    def test_SEC_download_refuses_non_release_url(self):
+        w=app.DownloadWorker('https://raw.githubusercontent.com/wxo1m/SideMemo/main/installer/SideMemo-Setup.exe','v1','a'*64); out={}
+        w.error.connect(lambda e:out.setdefault('err',e))
+        with patch.object(app.urllib.request,'urlopen',side_effect=AssertionError('must not download')): w.run()
+        self.assertIn('err',out)
+
+    # --- 보안: 세션 암호화 (AUTH-04) ---
+    def test_SEC_session_is_encrypted_and_round_trips(self):
+        real_load=_REAL_LOAD_SESSION   # setUp이 load_session을 가짜로 바꾸므로 원본을 씀
+        app.save_session({'access_token':'tok-123','refresh_token':'ref-456'})
+        raw=app.SESSION_FILE.read_text(encoding='utf-8')
+        self.assertNotIn('tok-123',raw); self.assertNotIn('ref-456',raw)
+        self.assertEqual(json.loads(raw)['format'],'dpapi-v1')
+        self.assertEqual(real_load(),{'access_token':'tok-123','refresh_token':'ref-456'})
+        # 다른 PC나 사용자에서 복사된(복호화 불가) 파일은 로그아웃 상태로 처리
+        app.SESSION_FILE.write_text(json.dumps({'format':'dpapi-v1','data':'AAAA'}),encoding='utf-8')
+        self.assertEqual(real_load(),{})
+
+    def test_SEC_old_plain_session_is_migrated(self):
+        app.SESSION_FILE.write_text(json.dumps({'access_token':'old-plain'}),encoding='utf-8')
+        self.assertEqual(_REAL_LOAD_SESSION(),{'access_token':'old-plain'})
+        self.assertNotIn('old-plain',app.SESSION_FILE.read_text(encoding='utf-8'))
+        self.assertEqual(_REAL_LOAD_SESSION(),{'access_token':'old-plain'})
+
+_REAL_LOAD_SESSION = app.load_session
+
 if __name__=='__main__':unittest.main(verbosity=2)

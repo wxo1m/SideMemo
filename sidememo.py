@@ -1,9 +1,11 @@
 """SideMemo: a Windows edge note utility inspired by the supplied reference UI."""
 from __future__ import annotations
+import base64
 import ctypes
 import copy
 import ctypes.wintypes
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
@@ -123,17 +126,67 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+SESSION_FORMAT = "dpapi-v1"
+_SESSION_ENTROPY = b"SideMemo session v1"
+
+
+class _DataBlob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """Encrypt/decrypt with Windows DPAPI, bound to the current Windows user."""
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    blob_p = ctypes.POINTER(_DataBlob)
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    fn.argtypes = [blob_p, ctypes.c_void_p, blob_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.wintypes.DWORD, blob_p]
+    fn.restype = ctypes.wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    in_buf = ctypes.create_string_buffer(data, len(data))
+    ent_buf = ctypes.create_string_buffer(_SESSION_ENTROPY, len(_SESSION_ENTROPY))
+    src = _DataBlob(len(data), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+    ent = _DataBlob(len(_SESSION_ENTROPY), ctypes.cast(ent_buf, ctypes.POINTER(ctypes.c_char)))
+    out = _DataBlob()
+    if not fn(ctypes.byref(src), None, ctypes.byref(ent), None, None, 0x1, ctypes.byref(out)):  # UI_FORBIDDEN
+        raise OSError(ctypes.get_last_error(), "DPAPI failed")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+
+
 def load_session() -> dict:
     try:
-        return json.loads(SESSION_FILE.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+        stored = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
+    if not isinstance(stored, dict):
+        return {}
+    if stored.get("format") == SESSION_FORMAT:
+        try:
+            plain = _dpapi(base64.b64decode(stored.get("data", ""), validate=True), protect=False)
+            session = json.loads(plain.decode("utf-8"))
+        except (OSError, ValueError):
+            # Copied from another PC/user, or damaged: start logged out rather than crash.
+            return {}
+        return session if isinstance(session, dict) else {}
+    # Older versions wrote the session as plain JSON. Re-save it encrypted.
+    if stored:
+        try:
+            save_session(stored)
+        except SyncError:
+            pass
+    return stored
 
 
 def save_session(session: dict) -> None:
     try:
         data_path()
-        atomic_json(SESSION_FILE, session, keep_backup=False)
+        plain = json.dumps(session, ensure_ascii=False).encode("utf-8")
+        sealed = base64.b64encode(_dpapi(plain, protect=True)).decode("ascii")
+        atomic_json(SESSION_FILE, {"format": SESSION_FORMAT, "data": sealed}, keep_backup=False)
     except OSError as exc:
         raise SyncError("로그인 정보를 저장하지 못했습니다. 저장 공간과 파일 권한을 확인해 주세요.") from exc
 
@@ -297,82 +350,123 @@ def parse_version(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in nums) if nums else (0, 0, 0)
 
 
+RELEASE_DOWNLOAD_PATH = f"/{GITHUB_REPO}/releases/download/".lower()
+
+
+def is_release_asset_url(url: str) -> bool:
+    """Only installers attached to this repository's GitHub releases may be downloaded."""
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and parts.netloc.lower() == "github.com"
+            and parts.path.lower().startswith(RELEASE_DOWNLOAD_PATH)
+            and ".." not in parts.path and "\\" not in parts.path
+            and not parts.query and not parts.fragment and not parts.username and not parts.password)
+
+
+def parse_sha256_digest(value) -> str:
+    """GitHub reports asset digests as 'sha256:<hex>'. Anything else is rejected."""
+    match = re.fullmatch(r"sha256:([0-9a-fA-F]{64})", str(value or "").strip())
+    return match.group(1).lower() if match else ""
+
+
+def pick_release_installer(release: dict) -> tuple[str, int, str]:
+    """Return (url, size, sha256) of the release's .exe, or empty values when it can't be verified."""
+    for asset in release.get("assets", []) or []:
+        if not str(asset.get("name", "")).lower().endswith(".exe"):
+            continue
+        url = str(asset.get("browser_download_url", ""))
+        digest = parse_sha256_digest(asset.get("digest"))
+        size = asset.get("size", 0)
+        if is_release_asset_url(url) and digest and isinstance(size, int) and size > 0:
+            return url, size, digest
+        break
+    return "", 0, ""
+
+
+def _fetch_json(url: str, accept: str = "application/json") -> dict:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": f"SideMemo-App/{APP_VERSION}",
+        "Accept": accept,
+        "Cache-Control": "no-cache",
+    })
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        if resp.status != 200:
+            raise urllib.error.URLError(f"HTTP {resp.status}")
+        data = json.loads(resp.read(1_000_000).decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("unexpected response")
+    return data
+
+
 class UpdateCheckWorker(QThread):
-    update_available = Signal(str, str, str, int)
+    update_available = Signal(str, str, str, int, str)
     already_latest = Signal(str)
     check_failed = Signal(str)
 
     def run(self):
+        api = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
+        gh_accept = "application/vnd.github+json"
         latest_tag = ""
         release_notes = ""
-        download_url = ""
-        asset_size = 0
-        found_update = False
+        release = None
         v_ok = False
         r_ok = False
         last_err = ""
 
-        # 1. Check version.json from GitHub raw URL (always accessible, carries custom release_notes)
+        # 1. version.json only announces the version and its notes. The download
+        #    location always comes from the GitHub release itself.
         try:
-            v_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/version.json"
-            v_req = urllib.request.Request(v_url, headers={
-                "User-Agent": f"SideMemo-App/{APP_VERSION}",
-                "Cache-Control": "no-cache"
-            })
-            with urllib.request.urlopen(v_req, timeout=5) as resp:
-                if resp.status == 200:
-                    v_data = json.loads(resp.read().decode("utf-8"))
-                    is_prerelease = bool(v_data.get("prerelease", False))
-                    v_ver = v_data.get("version", "").strip()
-                    v_notes = v_data.get("release_notes", "").strip()
-                    v_dl = v_data.get("download_url", "").strip()
-                    v_ok = True
-                    if not is_prerelease and parse_version(v_ver) > parse_version(APP_VERSION):
-                        latest_tag = f"v{v_ver}" if not v_ver.startswith("v") else v_ver
-                        release_notes = v_notes
-                        download_url = v_dl or f"https://github.com/{GITHUB_REPO}/releases/download/{latest_tag}/SideMemo-Setup.exe"
-                        found_update = True
+            v_data = _fetch_json(f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/version.json")
+            v_ok = True
+            v_ver = str(v_data.get("version", "")).strip()
+            if not v_data.get("prerelease", False) and parse_version(v_ver) > parse_version(APP_VERSION):
+                latest_tag = v_ver if v_ver.startswith("v") else f"v{v_ver}"
+                release_notes = str(v_data.get("release_notes", "")).strip()
         except Exception as e:
             last_err = str(e)
 
-        # 2. Check GitHub Releases API
+        # 2. GitHub's latest published release.
         try:
-            r_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-            r_req = urllib.request.Request(r_url, headers={
-                "User-Agent": f"SideMemo-App/{APP_VERSION}",
-                "Accept": "application/vnd.github.v3+json"
-            })
-            with urllib.request.urlopen(r_req, timeout=5) as resp:
-                if resp.status == 200:
-                    r_data = json.loads(resp.read().decode("utf-8"))
-                    is_prerelease = bool(r_data.get("prerelease", False)) or bool(r_data.get("draft", False))
-                    r_tag = r_data.get("tag_name", "").strip()
-                    r_body = r_data.get("body", "").strip()
-                    r_ok = True
-                    if not is_prerelease and parse_version(r_tag) > parse_version(APP_VERSION):
-                        latest_tag = r_tag
-                        if r_body and not release_notes:
-                            release_notes = r_body
-                        for asset in r_data.get("assets", []):
-                            if asset.get("name", "").lower().endswith(".exe"):
-                                download_url = asset.get("browser_download_url", download_url)
-                                asset_size = asset.get("size", 0)
-                                break
-                        found_update = True
+            r_data = _fetch_json(f"{api}/latest", gh_accept)
+            r_ok = True
+            r_tag = str(r_data.get("tag_name", "")).strip()
+            if (not r_data.get("prerelease") and not r_data.get("draft")
+                    and parse_version(r_tag) > parse_version(APP_VERSION)
+                    and parse_version(r_tag) >= parse_version(latest_tag)):
+                if r_tag != latest_tag:
+                    release_notes = ""
+                latest_tag = r_tag
+                release = r_data
+                release_notes = release_notes or str(r_data.get("body", "")).strip()
         except Exception as e:
-            if not last_err:
-                last_err = str(e)
+            last_err = last_err or str(e)
 
-        if found_update:
-            if not release_notes:
-                release_notes = "새로운 기능 및 안정성 개선이 포함되어 있습니다."
-            if not download_url:
-                download_url = f"https://github.com/{GITHUB_REPO}/releases/download/{latest_tag}/SideMemo-Setup.exe"
-            self.update_available.emit(latest_tag, release_notes, download_url, asset_size)
-        elif v_ok or r_ok:
-            self.already_latest.emit(APP_VERSION)
-        else:
-            self.check_failed.emit(last_err or "네트워크 연결 또는 배포 릴리스 확인")
+        if not latest_tag:
+            if v_ok or r_ok:
+                self.already_latest.emit(APP_VERSION)
+            else:
+                self.check_failed.emit(last_err or "네트워크 연결 또는 배포 릴리스 확인")
+            return
+
+        # 3. version.json named a release the "latest" call did not return: look it up by tag.
+        if release is None:
+            try:
+                release = _fetch_json(f"{api}/tags/{urllib.parse.quote(latest_tag, safe='')}", gh_accept)
+                if release.get("prerelease") or release.get("draft"):
+                    release = None
+            except Exception as e:
+                last_err = str(e)
+                release = None
+
+        url, size, digest = pick_release_installer(release or {})
+        if not url:
+            # Without a release asset and its SHA-256 the installer can't be checked, so it isn't offered.
+            self.check_failed.emit(last_err or "업데이트 파일의 무결성 정보를 확인하지 못했습니다.")
+            return
+        self.update_available.emit(latest_tag, release_notes or "새로운 기능 및 안정성 개선이 포함되어 있습니다.",
+                                   url, size, digest)
 
 
 class DownloadWorker(QThread):
@@ -380,60 +474,63 @@ class DownloadWorker(QThread):
     finished = Signal(str)
     error = Signal(str)
 
-    def __init__(self, download_url: str, tag_name: str, parent=None):
+    def __init__(self, download_url: str, tag_name: str, sha256: str, expected_size: int = 0, parent=None):
         super().__init__(parent)
         self.download_url = download_url
         self.tag_name = tag_name
+        self.sha256 = parse_sha256_digest(f"sha256:{sha256}")
+        self.expected_size = expected_size
 
     def run(self):
+        part_file = ""
         try:
-            temp_dir = tempfile.gettempdir()
-            clean_tag = self.tag_name.lstrip("vV")
-            target_file = os.path.join(temp_dir, f"SideMemo-Setup-{clean_tag}.exe")
-            urls = [self.download_url]
-            fallback_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/installer/SideMemo-Setup.exe"
-            if fallback_url not in urls:
-                urls.append(fallback_url)
-
-            success = False
-            last_err = None
-            for u in urls:
-                if not u:
-                    continue
-                try:
-                    req = urllib.request.Request(u, headers={
-                        "User-Agent": f"SideMemo-App/{APP_VERSION}"
-                    })
-                    with urllib.request.urlopen(req, timeout=45) as resp, open(target_file, "wb") as f:
-                        total_size = int(resp.headers.get("content-length", 0))
-                        downloaded = 0
-                        block_size = 65536
-                        while True:
-                            chunk = resp.read(block_size)
-                            if not chunk:
-                                break
-                            f.write(chunk)
-                            downloaded += len(chunk)
-                            if total_size > 0:
-                                self.progress.emit(int((downloaded / total_size) * 100))
-                    if os.path.exists(target_file) and os.path.getsize(target_file) > 500000:
-                        success = True
+            if not is_release_asset_url(self.download_url):
+                raise ValueError("허용되지 않은 다운로드 주소입니다.")
+            if not self.sha256:
+                raise ValueError("업데이트 파일의 무결성 정보가 없습니다.")
+            clean_tag = re.sub(r"[^0-9A-Za-z.\-]", "", self.tag_name.lstrip("vV")) or "update"
+            target_file = os.path.join(tempfile.gettempdir(), f"SideMemo-Setup-{clean_tag}.exe")
+            fd, part_file = tempfile.mkstemp(prefix="SideMemo-Setup-", suffix=".part")
+            limit = self.expected_size or 300_000_000
+            hasher = hashlib.sha256()
+            downloaded = 0
+            req = urllib.request.Request(self.download_url, headers={"User-Agent": f"SideMemo-App/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=45) as resp, os.fdopen(fd, "wb") as f:
+                total_size = self.expected_size or int(resp.headers.get("content-length", 0) or 0)
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
                         break
-                except Exception as e:
-                    last_err = e
-
-            if success:
-                self.finished.emit(target_file)
-            else:
-                self.error.emit(str(last_err or "다운로드에 실패했습니다."))
+                    downloaded += len(chunk)
+                    if downloaded > limit:
+                        raise ValueError("업데이트 파일 크기가 예상과 다릅니다.")
+                    hasher.update(chunk)
+                    f.write(chunk)
+                    if total_size > 0:
+                        self.progress.emit(min(100, int(downloaded * 100 / total_size)))
+            if self.expected_size and downloaded != self.expected_size:
+                raise ValueError("업데이트 파일 크기가 예상과 다릅니다.")
+            if hasher.hexdigest() != self.sha256:
+                raise ValueError("업데이트 파일이 손상되었거나 변조되었습니다. 설치하지 않습니다.")
+            os.replace(part_file, target_file)
+            part_file = ""
+            self.finished.emit(target_file)
         except Exception as e:
-            self.error.emit(str(e))
+            self.error.emit(str(e) or "다운로드에 실패했습니다.")
+        finally:
+            if part_file:
+                try:
+                    os.unlink(part_file)
+                except OSError:
+                    pass
 
 
 class UpdateDialog(QDialog):
-    def __init__(self, tag_name: str, notes: str, download_url: str, asset_size: int, parent=None):
+    def __init__(self, tag_name: str, notes: str, download_url: str, asset_size: int, sha256: str, parent=None):
         super().__init__(parent)
         self.download_url = download_url
+        self.asset_size = asset_size
+        self.sha256 = sha256
         self.tag_name = tag_name
         self.setWindowTitle("SideMemo 업데이트")
         self.setFixedSize(500, 370)
@@ -484,7 +581,7 @@ class UpdateDialog(QDialog):
         self.progress_bar.show()
         self.status_label.setText("업데이트 파일을 다운로드하는 중입니다...")
 
-        self.worker = DownloadWorker(self.download_url, self.tag_name, self)
+        self.worker = DownloadWorker(self.download_url, self.tag_name, self.sha256, self.asset_size, self)
         self.worker.progress.connect(self.progress_bar.setValue)
         self.worker.finished.connect(self.on_download_finished)
         self.worker.error.connect(self.on_download_error)
@@ -510,8 +607,8 @@ class UpdateDialog(QDialog):
 
 def check_for_updates(parent=None, silent_if_latest=True):
     worker = UpdateCheckWorker(parent)
-    def on_update(tag, notes, url, size):
-        dlg = UpdateDialog(tag, notes, url, size, parent=parent)
+    def on_update(tag, notes, url, size, digest):
+        dlg = UpdateDialog(tag, notes, url, size, digest, parent=parent)
         dlg.exec()
 
     def on_latest(curr):
