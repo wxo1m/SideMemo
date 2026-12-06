@@ -950,6 +950,7 @@ class SideMemo(QMainWindow):
         fmt.setFontFamilies([font_family])
         fmt.setFontPointSize(font_size)
         cursor.mergeCharFormat(fmt)
+        self.normalize_checked_items()
         self.editor.setFontFamily(font_family)
         self.editor.setFontPointSize(font_size)
         self.editor.blockSignals(False)
@@ -1121,12 +1122,45 @@ class SideMemo(QMainWindow):
                 cursor.insertText("☐ ")
         edit.endEditBlock()
 
+    @staticmethod
+    def strike_block(block, on: bool):
+        """Set or clear strike-through on a whole paragraph, however it wraps on screen."""
+        cursor = QTextCursor(block)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+        fmt = QTextCharFormat()
+        fmt.setFontStrikeOut(on)
+        cursor.mergeCharFormat(fmt)
+
+    @staticmethod
+    def block_fully_struck(block) -> bool:
+        it = block.begin()
+        while not it.atEnd():
+            fragment = it.fragment()
+            if fragment.text().strip() and not fragment.charFormat().fontStrikeOut():
+                return False
+            it += 1
+        return True
+
+    def normalize_checked_items(self):
+        """Strike any checked (☑) item that is only partly struck, e.g. saved by
+        older versions that struck just the first wrapped line."""
+        block = self.editor.document().firstBlock()
+        while block.isValid():
+            if block.text().lstrip().startswith("☑") and not self.block_fully_struck(block):
+                self.strike_block(block, True)
+            block = block.next()
+
     def continue_check_item(self):
         """Add an unchecked checkbox after Enter from a checkbox line."""
         cursor = self.editor.textCursor()
         if not cursor.block().text().lstrip().startswith(("☐", "☑")):
+            # 체크된 줄의 취소선을 새 항목으로 넘기지 않습니다.
+            self.strike_block(cursor.block(), False)
+            fmt = cursor.charFormat(); fmt.setFontStrikeOut(False); cursor.setCharFormat(fmt)
             cursor.insertText("☐ ")
             self.editor.setTextCursor(cursor)
+            typing = self.editor.currentCharFormat(); typing.setFontStrikeOut(False)
+            self.editor.setCurrentCharFormat(typing)
             self.apply_current_note_font()
             self.queue_save()
 
@@ -1233,10 +1267,8 @@ class SideMemo(QMainWindow):
                         target_cursor = cl; is_to_checked = False
                 if target_cursor:
                     target_cursor.insertText("☑" if is_to_checked else "☐")
-                    target_cursor.select(QTextCursor.SelectionType.LineUnderCursor)
-                    fmt = QTextCharFormat()
-                    fmt.setFontStrikeOut(is_to_checked)
-                    target_cursor.mergeCharFormat(fmt)
+                    # 화면에서 줄바꿈된 긴 항목도 항목 전체(블록)에 취소선을 적용합니다.
+                    self.strike_block(target_cursor.block(), is_to_checked)
                     self.queue_save()
                     return True
         if not hasattr(self, "tab_view") or not hasattr(self, "tabs"):

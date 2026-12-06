@@ -329,4 +329,40 @@ class Tests(unittest.TestCase):
         import time; time.sleep(0.1); app.SideMemo.queue_save(obj)
         self.assertLess(obj.save_timer.remainingTime(),first)       # 타이핑이 이어져도 다시 늦추지 않음
 
+    # ---- 체크박스 취소선: 화면에서 줄바꿈된 항목 전체, 예전 저장본 보정, Enter 후 새 항목
+    def check_editor(self, text):
+        editor=app.QTextEdit(); editor.resize(200,300); editor.show(); editor.setPlainText(text); qt.processEvents()
+        self.addCleanup(editor.close)
+        obj=types.SimpleNamespace(editor=editor,strike_block=app.SideMemo.strike_block,block_fully_struck=app.SideMemo.block_fully_struck,
+            apply_current_note_font=lambda:None,queue_save=lambda:None)
+        obj.normalize_checked_items=types.MethodType(app.SideMemo.normalize_checked_items,obj)
+        obj.continue_check_item=types.MethodType(app.SideMemo.continue_check_item,obj)
+        return obj
+
+    def test_CHECK_wrapped_item_fully_struck(self):
+        obj=self.check_editor('☐ '+'긴 항목 '*20); block=obj.editor.document().firstBlock()
+        self.assertGreater(block.layout().lineCount(),1)
+        cur=app.QTextCursor(block); cur.movePosition(app.QTextCursor.MoveOperation.Right,app.QTextCursor.MoveMode.KeepAnchor,1); cur.insertText('☑')
+        app.SideMemo.strike_block(cur.block(),True); self.assertTrue(app.SideMemo.block_fully_struck(block))
+        app.SideMemo.strike_block(block,False)
+        it=block.begin(); self.assertFalse(it.fragment().charFormat().fontStrikeOut())
+
+    def test_CHECK_old_half_struck_note_is_fixed(self):
+        obj=self.check_editor('☑ '+'예전 저장 '*20+'\n☐ 체크 안 됨'); block=obj.editor.document().firstBlock()
+        cur=app.QTextCursor(block); cur.movePosition(app.QTextCursor.MoveOperation.Right,app.QTextCursor.MoveMode.KeepAnchor,5)
+        fmt=app.QTextCharFormat(); fmt.setFontStrikeOut(True); cur.mergeCharFormat(fmt)
+        self.assertFalse(app.SideMemo.block_fully_struck(block))
+        obj.normalize_checked_items()
+        self.assertTrue(app.SideMemo.block_fully_struck(block))
+        self.assertFalse(app.SideMemo.block_fully_struck(block.next()))   # ☐ 줄은 건드리지 않음
+
+    def test_CHECK_enter_after_checked_line_is_not_struck(self):
+        obj=self.check_editor('☑ 끝난 일'); block=obj.editor.document().firstBlock(); app.SideMemo.strike_block(block,True)
+        cur=obj.editor.textCursor(); cur.movePosition(app.QTextCursor.MoveOperation.End); obj.editor.setTextCursor(cur)
+        cur.insertBlock(); obj.editor.setTextCursor(cur); obj.continue_check_item()
+        obj.editor.insertPlainText('새 일'); new=obj.editor.document().lastBlock()
+        self.assertEqual(new.text(),'☐ 새 일'); it=new.begin()
+        while not it.atEnd(): self.assertFalse(it.fragment().charFormat().fontStrikeOut()); it+=1
+        self.assertTrue(app.SideMemo.block_fully_struck(block))
+
 if __name__=='__main__':unittest.main(verbosity=2)
